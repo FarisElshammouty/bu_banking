@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "django-backend",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["manage.py", "runserver", "--settings=extra_credit_union.settings_local", "8000"],
+      "port": 8000
+    },
+    {
+      "name": "react-frontend",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["node_modules/react-scripts/bin/react-scripts.js", "start"],
+      "port": 3000,
+      "autoPort": true,
+      "cwd": "frontend"
+    }
+  ]
+}
