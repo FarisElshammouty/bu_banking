@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { bankingAPI } from '../services/api';
 import { BarChart3, Trophy } from 'lucide-react';
 import { SkeletonTable } from '../components/LoadingSkeleton';
+import { formatGBP } from '../utils/money';
 
 const TopSpendersPage = () => {
   const [spenders, setSpenders] = useState([]);
@@ -64,7 +65,7 @@ const TopSpendersPage = () => {
                   <td style={{ fontWeight: 500 }}>{s.owner_name}</td>
                   <td>****{s.account_number.slice(-4)}</td>
                   <td style={{ textAlign: 'right', fontWeight: 600, color: '#00d4ff' }}>
-                    £{parseFloat(s.total_spent).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                    {formatGBP(s.total_spent)}
                   </td>
                 </tr>
               ))}

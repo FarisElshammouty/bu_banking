@@ -1,7 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { bankingAPI } from '../services/api';
 import { Send, ArrowRight } from 'lucide-react';
+import { formatGBP } from '../utils/money';
+
+// Generate a fresh opaque token for one transfer attempt. We use
+// crypto.randomUUID where available (modern browsers) and fall back to
+// a math-based UUID for older runtimes. The token's only requirement
+// is that it's unique per logical transfer the user is trying to make
+// — so we keep it stable across retries of the same submit, and rotate
+// it on success / explicit reset.
+const generateIdempotencyKey = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // RFC4122 v4-ish fallback — fine for idempotency tokens, NOT for
+  // anything cryptographic.
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
 
 const TransferPage = () => {
   const [accounts, setAccounts] = useState([]);
@@ -16,6 +36,12 @@ const TransferPage = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const navigate = useNavigate();
+
+  // The idempotency key persists across retries of the same logical
+  // transfer (user clicks "Send", network drops, user clicks again →
+  // same key, server replays the cached response). We rotate it on
+  // success so the next transfer is treated as a brand-new operation.
+  const idempotencyKeyRef = useRef(generateIdempotencyKey());
 
   useEffect(() => {
     const fetchAccounts = async () => {
@@ -43,8 +69,13 @@ const TransferPage = () => {
     setLoading(true);
     setError('');
     try {
-      await bankingAPI.transfer(form);
+      await bankingAPI.transfer(form, {
+        idempotencyKey: idempotencyKeyRef.current,
+      });
       setSuccess('Transfer completed successfully!');
+      // Rotate the key now that the operation has settled — the next
+      // submit is a different logical transfer and deserves its own slot.
+      idempotencyKeyRef.current = generateIdempotencyKey();
       setTimeout(() => navigate('/transactions'), 2000);
     } catch (err) {
       const data = err.response?.data;
@@ -54,6 +85,8 @@ const TransferPage = () => {
       } else {
         setError('Transfer failed. Please try again.');
       }
+      // Deliberately DO NOT rotate the key here — the whole point of
+      // idempotency is that the user can safely retry after a failure.
     } finally {
       setLoading(false);
     }
@@ -83,13 +116,13 @@ const TransferPage = () => {
             >
               {accounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
-                  {acc.account_type.toUpperCase()} - {acc.account_number} ({'\u00A3'}{parseFloat(acc.balance).toFixed(2)})
+                  {acc.account_type.toUpperCase()} - {acc.account_number} ({formatGBP(acc.balance)})
                 </option>
               ))}
             </select>
             {selectedAccount && (
               <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
-                Available: {'\u00A3'}{parseFloat(selectedAccount.balance).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                Available: {formatGBP(selectedAccount.balance)}
               </div>
             )}
           </div>

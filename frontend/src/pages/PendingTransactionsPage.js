@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { bankingAPI, fraudAPI } from '../services/api';
 import { ShieldCheck, CheckCircle, XCircle } from 'lucide-react';
 import { SkeletonTable } from '../components/LoadingSkeleton';
+import { formatGBP } from '../utils/money';
 
 const PendingTransactionsPage = () => {
   const [transactions, setTransactions] = useState([]);
@@ -88,7 +89,7 @@ const PendingTransactionsPage = () => {
                       {txn.receiver_account_number || '\u2014'}
                     </td>
                     <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                      {'\u00A3'}{parseFloat(txn.amount).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                      {formatGBP(txn.amount)}
                     </td>
                     <td style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap' }}>
                       {new Date(txn.created_at).toLocaleDateString('en-GB', {

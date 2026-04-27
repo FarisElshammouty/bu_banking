@@ -1,12 +1,39 @@
 import React, { useState, useEffect } from 'react';
 import { bankingAPI } from '../services/api';
-import { History, Filter } from 'lucide-react';
+import { History, Filter, Download } from 'lucide-react';
 import { SkeletonTable } from '../components/LoadingSkeleton';
+import { formatGBP } from '../utils/money';
 
 const TransactionsPage = () => {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState({ status: '', transaction_type: '' });
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportCSV = async () => {
+    setExporting(true);
+    try {
+      const res = await bankingAPI.exportTransactionsCSV();
+      // Trigger a browser download from the Blob. Extract filename from
+      // Content-Disposition if the server provided one.
+      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8' });
+      const disposition = res.headers?.['content-disposition'] || '';
+      const match = /filename="?([^";]+)"?/.exec(disposition);
+      const filename = match ? match[1] : `transactions_${Date.now()}.csv`;
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('CSV export failed', err);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const fetchTransactions = async () => {
     setLoading(true);
@@ -44,6 +71,17 @@ const TransactionsPage = () => {
             <option value="failed">Failed</option>
             <option value="flagged">Flagged</option>
           </select>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleExportCSV}
+            disabled={exporting}
+            aria-label="Export transactions as CSV"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            <Download size={14} />
+            {exporting ? 'Exporting…' : 'Export CSV'}
+          </button>
         </div>
       </div>
 
@@ -85,7 +123,7 @@ const TransactionsPage = () => {
                       {txn.receiver_account_number || '\u2014'}
                     </td>
                     <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                      {'\u00A3'}{parseFloat(txn.amount).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                      {formatGBP(txn.amount)}
                     </td>
                     <td>
                       <span className={`badge badge-${txn.status}`}>

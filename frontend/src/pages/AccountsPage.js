@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { bankingAPI } from '../services/api';
-import { CreditCard, Plus, PiggyBank, ToggleLeft, ToggleRight, ArrowDownToLine } from 'lucide-react';
+import { CreditCard, Plus, PiggyBank, ToggleLeft, ToggleRight, ArrowDownToLine, FileDown } from 'lucide-react';
 import { SkeletonDashboard } from '../components/LoadingSkeleton';
+import { formatGBP, moneyToPence } from '../utils/money';
 
 const AccountsPage = () => {
   const [accounts, setAccounts] = useState([]);
@@ -58,6 +59,32 @@ const AccountsPage = () => {
     }
   };
 
+  const handleDownloadStatement = async (accountId) => {
+    try {
+      const tokens = JSON.parse(localStorage.getItem('tokens') || '{}');
+      const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8000/api/v1';
+      const today = new Date();
+      const year = today.getFullYear();
+      const month = today.getMonth() + 1;
+      const res = await fetch(
+        `${API_BASE}/accounts/${accountId}/statement/?year=${year}&month=${month}`,
+        { headers: { Authorization: `Bearer ${tokens.access}` } }
+      );
+      if (!res.ok) throw new Error('Failed to download statement');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ChaseGuard-Statement-${year}-${String(month).padStart(2, '0')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Statement download failed:', err);
+    }
+  };
+
   if (loading) return <SkeletonDashboard />;
 
   return (
@@ -87,7 +114,7 @@ const AccountsPage = () => {
             <div key={acc.id} className="account-card">
               <div className="account-type">{acc.account_type} Account</div>
               <div className="account-balance">
-                £{parseFloat(acc.balance).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                {formatGBP(acc.balance)}
               </div>
               <div className="account-number">
                 Sort: {acc.sort_code} | Acc: {acc.account_number}
@@ -106,7 +133,7 @@ const AccountsPage = () => {
                   <PiggyBank size={14} style={{ color: '#a855f7' }} />
                   <span style={{ color: 'rgba(255,255,255,0.6)' }}>Round-Up Pot:</span>
                   <span style={{ fontWeight: 600, color: '#a855f7' }}>
-                    £{parseFloat(acc.round_up_pot || 0).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                    {formatGBP(acc.round_up_pot || 0)}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -119,7 +146,7 @@ const AccountsPage = () => {
                     {acc.round_up_enabled ? <ToggleRight size={16} /> : <ToggleLeft size={16} />}
                     <span style={{ marginLeft: 4 }}>{acc.round_up_enabled ? 'On' : 'Off'}</span>
                   </button>
-                  {parseFloat(acc.round_up_pot || 0) > 0 && (
+                  {moneyToPence(acc.round_up_pot || 0) > 0n && (
                     <button
                       className="btn"
                       onClick={() => handleReclaimRoundUp(acc.id)}
@@ -129,6 +156,14 @@ const AccountsPage = () => {
                       <ArrowDownToLine size={14} /> Reclaim
                     </button>
                   )}
+                  <button
+                    className="btn"
+                    onClick={() => handleDownloadStatement(acc.id)}
+                    title="Download PDF statement for this month"
+                    style={{ padding: '4px 8px', fontSize: 11, color: 'var(--accent-cyan)' }}
+                  >
+                    <FileDown size={14} /> Statement
+                  </button>
                 </div>
               </div>
             </div>

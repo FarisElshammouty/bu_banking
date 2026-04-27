@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { bankingAPI } from '../services/api';
 import { FileWarning, AlertTriangle } from 'lucide-react';
 import { SkeletonTable } from '../components/LoadingSkeleton';
+import { formatGBP } from '../utils/money';
 
 const SanctionedReportPage = () => {
   const [transactions, setTransactions] = useState([]);
@@ -68,7 +69,7 @@ const SanctionedReportPage = () => {
                     <span className="badge">{txn.transaction_type}</span>
                   </td>
                   <td style={{ textAlign: 'right', fontWeight: 600 }}>
-                    £{parseFloat(txn.amount).toLocaleString('en-GB', { minimumFractionDigits: 2 })}
+                    {formatGBP(txn.amount)}
                   </td>
                   <td>
                     <span className={`badge badge-${txn.status}`}>{txn.status}</span>

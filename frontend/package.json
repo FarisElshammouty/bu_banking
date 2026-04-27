@@ -12,15 +12,31 @@
     "jwt-decode": "^4.0.0",
     "lucide-react": "^0.312.0"
   },
+  "devDependencies": {
+    "@testing-library/react": "^14.2.0",
+    "@testing-library/jest-dom": "^6.3.0",
+    "@testing-library/user-event": "^14.5.2",
+    "@stryker-mutator/core": "^8.2.0",
+    "@stryker-mutator/jest-runner": "^8.2.0"
+  },
   "scripts": {
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
+    "test:ci": "react-scripts test --watchAll=false --coverage",
+    "test:mutation": "stryker run",
     "eject": "react-scripts eject"
   },
   "proxy": "http://localhost:8000",
   "browserslist": {
     "production": [">0.2%", "not dead", "not op_mini all"],
     "development": ["last 1 chrome version", "last 1 firefox version", "last 1 safari version"]
+  },
+  "jest": {
+    "collectCoverageFrom": [
+      "src/**/*.{js,jsx}",
+      "!src/index.js",
+      "!src/reportWebVitals.js"
+    ]
   }
 }
