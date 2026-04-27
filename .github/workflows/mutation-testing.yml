@@ -1,0 +1,189 @@
+name: Mutation Testing
+
+# Mutation testing is expensive (5-10× a normal test run) so we only run
+# it on a weekly schedule and on-demand via workflow_dispatch. We keep it
+# advisory — failures don't block deploys — but the score is tracked
+# over time so regressions are visible.
+on:
+  schedule:
+    # Every Monday at 03:00 UTC — low-traffic window
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which suite to run'
+        type: choice
+        required: true
+        default: 'both'
+        options:
+          - backend
+          - frontend
+          - both
+
+permissions:
+  contents: read
+
+jobs:
+  # ───────────────────────────────────────────────
+  # Backend — mutmut
+  # ───────────────────────────────────────────────
+  backend-mutation:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event.inputs.target == 'backend' ||
+      github.event.inputs.target == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: chaseguard_test
+          POSTGRES_USER: chaseguard_user
+          POSTGRES_PASSWORD: chaseguard_pass_2025
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-mutation.txt
+
+      - name: Run migrations
+        env:
+          POSTGRES_DB: chaseguard_test
+          POSTGRES_USER: chaseguard_user
+          POSTGRES_PASSWORD: chaseguard_pass_2025
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+        run: python manage.py migrate
+
+      - name: Sanity check — full test suite green
+        env:
+          POSTGRES_DB: chaseguard_test
+          POSTGRES_USER: chaseguard_user
+          POSTGRES_PASSWORD: chaseguard_pass_2025
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+          CELERY_BROKER_URL: redis://localhost:6379/0
+        # mutmut is useless if the baseline suite is red — fail fast here.
+        run: pytest -x -q --no-cov
+
+      - name: Run mutmut
+        env:
+          POSTGRES_DB: chaseguard_test
+          POSTGRES_USER: chaseguard_user
+          POSTGRES_PASSWORD: chaseguard_pass_2025
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
+          CELERY_BROKER_URL: redis://localhost:6379/0
+        # Don't exit non-zero on surviving mutants — the report is the
+        # artefact we care about.
+        continue-on-error: true
+        run: mutmut run --paths-to-mutate="$(python -c 'import configparser, pathlib; c=configparser.ConfigParser(); c.read(\"setup.cfg\"); print(c[\"mutmut\"][\"paths_to_mutate\"])')" || true
+
+      - name: Generate mutmut report
+        continue-on-error: true
+        run: |
+          mkdir -p mutation-reports
+          mutmut results > mutation-reports/backend-summary.txt 2>&1 || true
+          mutmut html || true
+          if [ -d html ]; then mv html mutation-reports/backend-html; fi
+
+      - name: Upload backend mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-mutation-report
+          path: mutation-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ───────────────────────────────────────────────
+  # Frontend — Stryker
+  # ───────────────────────────────────────────────
+  frontend-mutation:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event.inputs.target == 'frontend' ||
+      github.event.inputs.target == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Sanity check — Jest suite green
+        # Same rationale as the backend — abort if the baseline is broken.
+        env:
+          CI: 'true'
+        run: npx react-scripts test --watchAll=false --ci
+
+      - name: Run Stryker
+        # Stryker exits non-zero when threshold is breached — we want
+        # the report regardless, so trap the error.
+        continue-on-error: true
+        run: npx stryker run
+
+      - name: Upload frontend mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-mutation-report
+          path: frontend/reports/mutation
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ───────────────────────────────────────────────
+  # Aggregate a one-line summary on the run
+  # ───────────────────────────────────────────────
+  summary:
+    needs: [backend-mutation, frontend-mutation]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Emit run summary
+        run: |
+          {
+            echo "### Mutation Testing Results"
+            echo ""
+            echo "- Backend job: ${{ needs.backend-mutation.result }}"
+            echo "- Frontend job: ${{ needs.frontend-mutation.result }}"
+            echo ""
+            echo "Full reports are attached as workflow artefacts"
+            echo "(\`backend-mutation-report\`, \`frontend-mutation-report\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

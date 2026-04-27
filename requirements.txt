@@ -19,6 +19,11 @@ redis>=5.0,<6.0
 
 # Security
 django-ratelimit>=4.1,<5.0
+pyotp>=2.9,<3.0
+qrcode>=7.4,<8.0
+
+# PDF Generation
+reportlab>=4.1,<5.0
 
 # Testing
 pytest>=8.0,<9.0

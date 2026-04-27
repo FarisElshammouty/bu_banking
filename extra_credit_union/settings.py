@@ -35,6 +35,10 @@ INSTALLED_APPS = [
     # Third-party
     'rest_framework',
     'rest_framework_simplejwt',
+    # token_blacklist lets us invalidate a refresh token on logout or
+    # password reset — without it, SimpleJWT's .blacklist() is a no-op
+    # and a leaked refresh token stays valid until it naturally expires.
+    'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
     'django_filters',
     'drf_spectacular',
@@ -45,10 +49,15 @@ INSTALLED_APPS = [
     'fraud.apps.FraudConfig',
     'compliance.apps.ComplianceConfig',
     'analytics.apps.AnalyticsConfig',
+    'notifications.apps.NotificationsConfig',
 ]
 
 MIDDLEWARE = [
+    # Run FIRST so every downstream layer (logging, audit, error handler)
+    # sees a stable correlation ID.
+    'compliance.request_id.RequestIDMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'compliance.security_headers.SecurityHeadersMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -58,6 +67,23 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'compliance.middleware.AuditLogMiddleware',
 ]
+
+# ──────────────────────────────────────────────
+# Security defaults (tightened further in production)
+# ──────────────────────────────────────────────
+SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', '31536000'))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+SECURE_HSTS_PRELOAD = True
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SESSION_COOKIE_SECURE = not DEBUG
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = 'Lax'
+X_FRAME_OPTIONS = 'DENY'
 
 ROOT_URLCONF = 'extra_credit_union.urls'
 
@@ -107,9 +133,10 @@ AUTH_USER_MODEL = 'accounts.User'
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',
-     'OPTIONS': {'min_length': 8}},
+     'OPTIONS': {'min_length': 10}},
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+    {'NAME': 'accounts.validators.ComplexPasswordValidator'},
 ]
 
 # ──────────────────────────────────────────────
@@ -162,6 +189,9 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         'anon': '30/minute',
         'user': '120/minute',
+        'login': '5/minute',
+        'transfer': '20/minute',
+        'register': '3/minute',
     },
 }
 
@@ -179,6 +209,25 @@ SIMPLE_JWT = {
 }
 
 # ──────────────────────────────────────────────
+# Refresh-token cookie configuration
+# ──────────────────────────────────────────────
+# We store the refresh token in an httpOnly cookie so XSS can't exfiltrate
+# it. The access token stays in JS memory only (no localStorage). This
+# means an attacker who manages to inject a script can only impersonate
+# the user for the lifetime of the current access token (30 min) — they
+# can't exfiltrate the refresh token to the attacker's machine.
+REFRESH_COOKIE_NAME = 'cg_refresh'
+# SameSite=Strict because the SPA and API live on the same site in
+# production. In dev (localhost:3000 → localhost:8000) the browser still
+# treats them as same-site so this works for local dev too.
+REFRESH_COOKIE_SAMESITE = 'Lax' if DEBUG else 'Strict'
+# Path-scoped to /api/v1/auth/ so the cookie isn't sent on every API
+# call — only on auth-related ones (login, refresh, logout).
+REFRESH_COOKIE_PATH = '/api/v1/auth/'
+REFRESH_COOKIE_SECURE = not DEBUG  # Require HTTPS in production
+REFRESH_COOKIE_MAX_AGE = int(SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'].total_seconds())
+
+# ──────────────────────────────────────────────
 # drf-spectacular (Swagger/OpenAPI)
 # ──────────────────────────────────────────────
 
@@ -190,11 +239,14 @@ SPECTACULAR_SETTINGS = {
     'SCHEMA_PATH_PREFIX': '/api/v1/',
     'COMPONENT_SPLIT_REQUEST': True,
     'TAGS': [
-        {'name': 'Auth', 'description': 'Authentication and registration'},
+        {'name': 'Auth', 'description': 'Authentication, registration, and two-factor (TOTP) enrolment'},
         {'name': 'Users', 'description': 'User profile management'},
-        {'name': 'Accounts', 'description': 'Bank account operations'},
+        {'name': 'Accounts', 'description': 'Bank account operations and PDF statements'},
         {'name': 'Transactions', 'description': 'Fund transfers and history'},
+        {'name': 'Scheduled Payments', 'description': 'Recurring & one-off payments (Celery beat-driven)'},
         {'name': 'Beneficiaries', 'description': 'Transfer recipient management'},
+        {'name': 'Notifications', 'description': 'In-app notification feed, mark-read, unread count'},
+        {'name': 'Analytics', 'description': 'Budgets, savings goals, and financial wellness'},
         {'name': 'Audit', 'description': 'Audit log access (Compliance+)'},
         {'name': 'Fraud', 'description': 'Fraud detection and alert management (Compliance+)'},
     ],
@@ -212,6 +264,26 @@ CORS_ALLOWED_ORIGINS = os.environ.get(
 CORS_ALLOW_CREDENTIALS = True
 
 # ──────────────────────────────────────────────
+# Cache (Redis) — used for idempotency keys and any future short-lived
+# per-request state. We use db 1 so Celery's broker on db 0 stays clean.
+# Falls back to the in-memory backend if REDIS_URL is unreachable
+# (handy in unit tests and when running outside Docker).
+# ──────────────────────────────────────────────
+
+CACHE_REDIS_URL = os.environ.get('CACHE_REDIS_URL', 'redis://localhost:6379/1')
+CACHES = {
+    'default': {
+        'BACKEND': os.environ.get(
+            'DJANGO_CACHE_BACKEND',
+            'django.core.cache.backends.redis.RedisCache',
+        ),
+        'LOCATION': CACHE_REDIS_URL,
+        'KEY_PREFIX': 'chaseguard',
+        'TIMEOUT': 60 * 60,  # 1 hour default; per-call TTLs override.
+    }
+}
+
+# ──────────────────────────────────────────────
 # Celery Configuration (Redis broker)
 # ──────────────────────────────────────────────
 
@@ -221,6 +293,33 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
+
+# ──────────────────────────────────────────────
+# Email Configuration
+# ──────────────────────────────────────────────
+# In dev, messages print to the console (EMAIL_BACKEND below).
+# In prod, set DJANGO_EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+# along with EMAIL_HOST, EMAIL_PORT, EMAIL_HOST_USER, EMAIL_HOST_PASSWORD,
+# EMAIL_USE_TLS or EMAIL_USE_SSL.
+EMAIL_BACKEND = os.environ.get(
+    'DJANGO_EMAIL_BACKEND',
+    'django.core.mail.backends.console.EmailBackend',
+)
+EMAIL_HOST = os.environ.get('EMAIL_HOST', 'localhost')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '25'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'False').lower() in ('true', '1', 'yes')
+EMAIL_USE_SSL = os.environ.get('EMAIL_USE_SSL', 'False').lower() in ('true', '1', 'yes')
+DEFAULT_FROM_EMAIL = os.environ.get(
+    'DEFAULT_FROM_EMAIL', 'ChaseGuard Security <no-reply@chaseguard.co.uk>',
+)
+# When True, emails are dispatched inline (used in tests). When False the
+# send is enqueued on the Celery worker so the request thread never blocks
+# on SMTP.
+NOTIFICATION_EMAIL_SYNC = os.environ.get(
+    'NOTIFICATION_EMAIL_SYNC', 'True',
+).lower() in ('true', '1', 'yes')
 
 # ──────────────────────────────────────────────
 # Fraud Detection Configuration
@@ -236,9 +335,16 @@ FRAUD_ML_MODEL_PATH = BASE_DIR / 'fraud' / 'ml_models' / 'isolation_forest.jobli
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
+    'filters': {
+        'request_id': {
+            '()': 'compliance.request_id.RequestIDFilter',
+        },
+    },
     'formatters': {
         'verbose': {
-            'format': '{levelname} {asctime} {module} {message}',
+            # request_id lets on-call engineers join log lines to audit
+            # rows and frontend error-boundary screenshots.
+            'format': '{levelname} {asctime} rid={request_id} {module} {message}',
             'style': '{',
         },
     },
@@ -246,6 +352,7 @@ LOGGING = {
         'console': {
             'class': 'logging.StreamHandler',
             'formatter': 'verbose',
+            'filters': ['request_id'],
         },
     },
     'root': {

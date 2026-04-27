@@ -23,6 +23,10 @@ urlpatterns = [
     path('api/v1/businesses/', include('banking.urls_businesses')),
     path('api/v1/audit/', include('compliance.urls')),
     path('api/v1/fraud/', include('fraud.urls')),
+    path('api/v1/analytics/', include('analytics.urls')),
+    path('api/v1/notifications/', include('notifications.urls')),
+    path('api/v1/scheduled-payments/', include('banking.urls_scheduled')),
+    path('api/v1/admin/', include('accounts.urls_admin')),
 
     # API Documentation
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),

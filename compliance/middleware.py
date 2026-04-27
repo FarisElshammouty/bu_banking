@@ -76,6 +76,7 @@ class AuditLogMiddleware:
             status_code=response.status_code,
             ip_address=ip,
             user_agent=request.META.get('HTTP_USER_AGENT', '')[:500],
+            request_id=getattr(request, 'request_id', '') or '',
             detail=f"{method} {path} -> {response.status_code}",
         )
 

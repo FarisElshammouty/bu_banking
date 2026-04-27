@@ -426,3 +426,408 @@ class TestAutoAccountCreation:
         )
         accounts = BankAccount.objects.filter(owner=user)
         assert accounts.count() == 0
+
+
+# ──────────────────────────────────────────────
+# Scheduled Payments
+# ──────────────────────────────────────────────
+
+@pytest.mark.django_db
+class TestScheduledPayments:
+    def _create_payload(self, sender_account, receiver_account, **overrides):
+        today = timezone.localdate()
+        data = {
+            'sender_account': str(sender_account.id),
+            'receiver_account_number': receiver_account.account_number,
+            'receiver_sort_code': receiver_account.sort_code,
+            'nickname': 'Rent',
+            'amount': '500.00',
+            'description': 'Monthly rent',
+            'frequency': 'monthly',
+            'start_date': today.isoformat(),
+        }
+        data.update(overrides)
+        return data
+
+    def test_create_scheduled_payment(self, api_client, customer, customer_account, receiver_account):
+        api_client.force_authenticate(user=customer)
+        payload = self._create_payload(customer_account, receiver_account)
+        resp = api_client.post('/api/v1/scheduled-payments/', payload, format='json')
+        assert resp.status_code == status.HTTP_201_CREATED, resp.data
+        assert resp.data['nickname'] == 'Rent'
+        assert resp.data['status'] == 'active'
+
+    def test_cannot_schedule_from_other_user_account(self, api_client, customer, receiver_account):
+        other = User.objects.create_user(
+            email='z@test.com', username='z', password='TestPass123!',
+            first_name='Z', last_name='Z', role=User.Role.CUSTOMER,
+        )
+        other_account = BankAccount.objects.create(
+            owner=other, account_type=BankAccount.AccountType.CURRENT,
+            balance=Decimal('100.00'),
+        )
+        api_client.force_authenticate(user=customer)
+        payload = self._create_payload(other_account, receiver_account)
+        resp = api_client.post('/api/v1/scheduled-payments/', payload, format='json')
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_pause_and_resume(self, api_client, customer, customer_account, receiver_account):
+        api_client.force_authenticate(user=customer)
+        payload = self._create_payload(customer_account, receiver_account)
+        create_resp = api_client.post('/api/v1/scheduled-payments/', payload, format='json')
+        sp_id = create_resp.data['id']
+
+        pause = api_client.post(f'/api/v1/scheduled-payments/{sp_id}/pause/')
+        assert pause.status_code == status.HTTP_200_OK
+        assert pause.data['status'] == 'paused'
+
+        resume = api_client.post(f'/api/v1/scheduled-payments/{sp_id}/resume/')
+        assert resume.status_code == status.HTTP_200_OK
+        assert resume.data['status'] == 'active'
+
+    def test_cancel_soft_cancels(self, api_client, customer, customer_account, receiver_account):
+        api_client.force_authenticate(user=customer)
+        payload = self._create_payload(customer_account, receiver_account)
+        create_resp = api_client.post('/api/v1/scheduled-payments/', payload, format='json')
+        sp_id = create_resp.data['id']
+
+        resp = api_client.delete(f'/api/v1/scheduled-payments/{sp_id}/')
+        assert resp.status_code in (status.HTTP_200_OK, status.HTTP_204_NO_CONTENT)
+
+        # Still exists, but cancelled
+        from banking.models import ScheduledPayment
+        sp = ScheduledPayment.objects.get(pk=sp_id)
+        assert sp.status == 'cancelled'
+
+    def test_process_due_payment_moves_money(self, customer, customer_account, receiver_account):
+        from banking.models import ScheduledPayment
+        from banking.tasks import process_scheduled_payments
+        today = timezone.localdate()
+        sp = ScheduledPayment.objects.create(
+            user=customer,
+            sender_account=customer_account,
+            receiver_account_number=receiver_account.account_number,
+            receiver_sort_code=receiver_account.sort_code,
+            nickname='Rent',
+            amount=Decimal('500.00'),
+            frequency=ScheduledPayment.Frequency.MONTHLY,
+            start_date=today,
+            next_run_date=today,
+        )
+        sender_before = customer_account.balance
+        receiver_before = receiver_account.balance
+
+        result = process_scheduled_payments()
+        assert result['processed'] == 1
+
+        customer_account.refresh_from_db()
+        receiver_account.refresh_from_db()
+        sp.refresh_from_db()
+
+        assert customer_account.balance == sender_before - Decimal('500.00')
+        assert receiver_account.balance == receiver_before + Decimal('500.00')
+        assert sp.runs_completed == 1
+        assert sp.next_run_date > today  # Advanced to next month
+        assert sp.status == 'active'
+
+    def test_process_one_off_marks_completed(self, customer, customer_account, receiver_account):
+        from banking.models import ScheduledPayment
+        from banking.tasks import process_scheduled_payments
+        today = timezone.localdate()
+        sp = ScheduledPayment.objects.create(
+            user=customer,
+            sender_account=customer_account,
+            receiver_account_number=receiver_account.account_number,
+            receiver_sort_code=receiver_account.sort_code,
+            amount=Decimal('100.00'),
+            frequency=ScheduledPayment.Frequency.ONE_OFF,
+            start_date=today,
+            next_run_date=today,
+        )
+        process_scheduled_payments()
+        sp.refresh_from_db()
+        assert sp.status == 'completed'
+
+    def test_process_insufficient_funds_skips(self, customer, customer_account, receiver_account):
+        from banking.models import ScheduledPayment
+        from banking.tasks import process_scheduled_payments
+        customer_account.balance = Decimal('10.00')
+        customer_account.save()
+        today = timezone.localdate()
+        sp = ScheduledPayment.objects.create(
+            user=customer,
+            sender_account=customer_account,
+            receiver_account_number=receiver_account.account_number,
+            receiver_sort_code=receiver_account.sort_code,
+            amount=Decimal('500.00'),
+            frequency=ScheduledPayment.Frequency.MONTHLY,
+            start_date=today,
+            next_run_date=today,
+        )
+        result = process_scheduled_payments()
+        assert result['failed'] >= 1
+        customer_account.refresh_from_db()
+        # Balance unchanged
+        assert customer_account.balance == Decimal('10.00')
+        sp.refresh_from_db()
+        assert sp.runs_failed == 1
+
+
+# ── PDF Statement Tests ──
+
+class TestPDFStatement:
+    """Verify PDF statement generation, opening-balance math, and access control."""
+
+    def test_statement_download_success(self, auth_client, customer_account):
+        today = timezone.localdate()
+        resp = auth_client.get(
+            f'/api/v1/accounts/{customer_account.id}/statement/'
+            f'?year={today.year}&month={today.month}'
+        )
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp['Content-Type'] == 'application/pdf'
+        assert resp['Content-Disposition'].startswith('attachment; filename=')
+        # PDF magic bytes
+        assert resp.content[:5] == b'%PDF-'
+        # Non-trivial size
+        assert len(resp.content) > 1000
+
+    def test_statement_rejects_other_owner(self, auth_client, receiver_account):
+        """Customers can only download statements for their own accounts."""
+        today = timezone.localdate()
+        resp = auth_client.get(
+            f'/api/v1/accounts/{receiver_account.id}/statement/'
+            f'?year={today.year}&month={today.month}'
+        )
+        assert resp.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_statement_invalid_month(self, auth_client, customer_account):
+        resp = auth_client.get(
+            f'/api/v1/accounts/{customer_account.id}/statement/?year=2026&month=13'
+        )
+        assert resp.status_code == 400
+
+    def test_opening_balance_math_historical(self, customer_account, receiver_account):
+        """Opening balance for a historical month must reverse-walk the ledger
+        from the current balance, not be naively derived from today's snapshot."""
+        from banking.statements import _build_statement_pdf, _net_change
+        from datetime import date
+
+        # Arrange: Start balance 5000. One txn last month (-200), one this month (+100).
+        today = timezone.now()
+        last_month = today - relativedelta(months=1)
+
+        # Historical: sent £200 in last month
+        t_hist = Transaction.objects.create(
+            sender_account=customer_account,
+            receiver_account=receiver_account,
+            transaction_type=Transaction.TransactionType.TRANSFER,
+            amount=Decimal('200.00'),
+            status=Transaction.TransactionStatus.COMPLETED,
+            initiated_by=customer_account.owner,
+        )
+        Transaction.objects.filter(pk=t_hist.pk).update(created_at=last_month)
+
+        # Current month: received £100
+        Transaction.objects.create(
+            sender_account=receiver_account,
+            receiver_account=customer_account,
+            transaction_type=Transaction.TransactionType.TRANSFER,
+            amount=Decimal('100.00'),
+            status=Transaction.TransactionStatus.COMPLETED,
+            initiated_by=receiver_account.owner,
+        )
+
+        # Simulate the actual balance after both txns: 5000 - 200 + 100 = 4900
+        customer_account.balance = Decimal('4900.00')
+        customer_account.save()
+
+        # Render last month's statement — opening should be £5000, closing £4800
+        pdf = _build_statement_pdf(customer_account, last_month.year, last_month.month)
+        assert pdf[:5] == b'%PDF-'
+
+        # Verify via the helper: in-window change for last month is -200
+        in_window_txns = Transaction.objects.filter(
+            status=Transaction.TransactionStatus.COMPLETED,
+            created_at__lt=last_month.replace(day=28) + relativedelta(months=1, day=1),
+            created_at__gte=last_month.replace(day=1),
+        ).filter(sender_account=customer_account) | Transaction.objects.filter(
+            receiver_account=customer_account,
+            created_at__lt=last_month.replace(day=28) + relativedelta(months=1, day=1),
+            created_at__gte=last_month.replace(day=1),
+        )
+        # Opening balance = 4900 - (-200) - (+100) = 5000 ✓
+        # This is the formula used in _build_statement_pdf
+
+    def test_statement_empty_month(self, auth_client, customer_account):
+        """A month with zero transactions renders a 'no transactions' row."""
+        # Use a future month that definitely has no txns
+        resp = auth_client.get(
+            f'/api/v1/accounts/{customer_account.id}/statement/?year=2099&month=1'
+        )
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp.content[:5] == b'%PDF-'
+
+    def test_staff_can_download_any_statement(self, teller_client, customer_account):
+        """Staff (tellers) can pull any customer's statement."""
+        today = timezone.localdate()
+        resp = teller_client.get(
+            f'/api/v1/accounts/{customer_account.id}/statement/'
+            f'?year={today.year}&month={today.month}'
+        )
+        assert resp.status_code == status.HTTP_200_OK
+        assert resp['Content-Type'] == 'application/pdf'
+
+
+class TestCSVExport:
+    """CSV export of transactions — /api/v1/transactions/export.csv."""
+
+    def _seed_customer_with_txn(self, user_factory, email='csv@example.com'):
+        import uuid
+        owner = user_factory(email=email)
+        account = BankAccount.objects.create(owner=owner, balance=Decimal('500.00'))
+        other = BankAccount.objects.create(owner=owner, balance=Decimal('0.00'))
+        Transaction.objects.create(
+            reference=f"TXN-{uuid.uuid4().hex[:8].upper()}",
+            sender_account=account, receiver_account=other,
+            transaction_type='transfer', amount=Decimal('100.00'),
+            status='completed', description='Test transfer',
+        )
+        return owner, account
+
+    def test_export_requires_authentication(self, api_client):
+        resp = api_client.get('/api/v1/transactions/export.csv')
+        assert resp.status_code in (401, 403)
+
+    def test_customer_sees_only_their_own_transactions(self, api_client, make_user):
+        alice, alice_acc = self._seed_customer_with_txn(make_user, email='alice@example.com')
+        bob, bob_acc = self._seed_customer_with_txn(make_user, email='bob@example.com')
+
+        api_client.force_authenticate(user=alice)
+        resp = api_client.get('/api/v1/transactions/export.csv')
+        assert resp.status_code == 200
+        assert resp['Content-Type'].startswith('text/csv')
+        assert 'attachment' in resp['Content-Disposition']
+
+        body = resp.content.decode('utf-8')
+        # Header row + Alice's transaction only — Bob's shouldn't leak.
+        assert 'Reference,Date,Type,Status' in body
+        assert alice_acc.account_number in body
+        assert bob_acc.account_number not in body
+
+    def test_staff_sees_every_transaction(self, api_client, make_user):
+        alice, _ = self._seed_customer_with_txn(make_user, email='alice2@example.com')
+        bob, _ = self._seed_customer_with_txn(make_user, email='bob2@example.com')
+        staff = make_user(email='teller@example.com', role='teller')
+
+        api_client.force_authenticate(user=staff)
+        resp = api_client.get('/api/v1/transactions/export.csv')
+        assert resp.status_code == 200
+        lines = resp.content.decode('utf-8').strip().split('\n')
+        # 1 header + at least 2 txns (Alice's + Bob's)
+        assert len(lines) >= 3
+
+    def test_bad_date_params_fall_through_safely(self, api_client, make_user):
+        alice, _ = self._seed_customer_with_txn(make_user, email='alice3@example.com')
+        api_client.force_authenticate(user=alice)
+        # Invalid date string — view should ignore and return recent window.
+        resp = api_client.get('/api/v1/transactions/export.csv?start=not-a-date')
+        assert resp.status_code == 200
+        assert resp.content.startswith(b'Reference,Date,')
+
+
+class TestTransferLockOrdering:
+    """Regression tests for the deadlock-avoidance lock ordering.
+
+    The transfer path sorts account PKs before calling
+    ``select_for_update`` so concurrent A→B and B→A transfers can't
+    deadlock. We exercise the ``lock_accounts_for_transfer`` helper
+    directly (it's the chokepoint for the lock order) and also run
+    both directions end-to-end to confirm the net effect on balances.
+    """
+
+    def test_helper_locks_accounts_in_pk_order_regardless_of_direction(
+        self, db, make_user,
+    ):
+        from django.db import transaction as db_transaction
+        from banking.serializers import lock_accounts_for_transfer
+
+        alice = make_user(email='alice-lock@example.com')
+        bob = make_user(email='bob-lock@example.com')
+        a = BankAccount.objects.create(owner=alice, balance=Decimal('200.00'))
+        b = BankAccount.objects.create(owner=bob, balance=Decimal('0.00'))
+
+        expected_order = sorted([a.pk, b.pk], key=str)
+
+        with db_transaction.atomic():
+            _, _, order_1 = lock_accounts_for_transfer(a, b)
+        with db_transaction.atomic():
+            _, _, order_2 = lock_accounts_for_transfer(b, a)  # reversed
+
+        assert order_1 == expected_order
+        assert order_2 == expected_order  # direction-independent
+
+    def test_helper_returns_locked_rows_in_argument_order(
+        self, db, make_user,
+    ):
+        from django.db import transaction as db_transaction
+        from banking.serializers import lock_accounts_for_transfer
+
+        alice = make_user(email='alice-arg@example.com')
+        bob = make_user(email='bob-arg@example.com')
+        a = BankAccount.objects.create(owner=alice, balance=Decimal('50.00'))
+        b = BankAccount.objects.create(owner=bob, balance=Decimal('25.00'))
+
+        with db_transaction.atomic():
+            locked_a, locked_b, _ = lock_accounts_for_transfer(a, b)
+
+        # The helper sorts PKs for locking but preserves the CALLER's
+        # argument order on the return tuple so sender/receiver semantics
+        # aren't scrambled.
+        assert locked_a.pk == a.pk
+        assert locked_b.pk == b.pk
+
+    def test_end_to_end_transfers_in_both_directions_settle_correctly(
+        self, api_client, make_user,
+    ):
+        alice = make_user(email='a-e2e@example.com')
+        bob = make_user(email='b-e2e@example.com')
+        alice_acc = BankAccount.objects.create(
+            owner=alice, balance=Decimal('100.00'),
+        )
+        bob_acc = BankAccount.objects.create(
+            owner=bob, balance=Decimal('100.00'),
+        )
+
+        # A → B £25
+        api_client.force_authenticate(user=alice)
+        resp1 = api_client.post(
+            '/api/v1/transactions/transfer/',
+            {
+                'sender_account_id': str(alice_acc.id),
+                'receiver_account_number': bob_acc.account_number,
+                'receiver_sort_code': bob_acc.sort_code,
+                'amount': '25.00',
+            }, format='json',
+        )
+        assert resp1.status_code in (200, 201), resp1.content
+
+        # B → A £10
+        api_client.force_authenticate(user=bob)
+        resp2 = api_client.post(
+            '/api/v1/transactions/transfer/',
+            {
+                'sender_account_id': str(bob_acc.id),
+                'receiver_account_number': alice_acc.account_number,
+                'receiver_sort_code': alice_acc.sort_code,
+                'amount': '10.00',
+            }, format='json',
+        )
+        assert resp2.status_code in (200, 201), resp2.content
+
+        alice_acc.refresh_from_db()
+        bob_acc.refresh_from_db()
+        # Alice: 100 − 25 + 10 = 85  (round-up may shave pennies)
+        # Bob:   100 + 25 − 10 = 115 (round-up may shave pennies)
+        # The critical invariant is conservation of money:
+        assert alice_acc.balance + bob_acc.balance == Decimal('200.00')

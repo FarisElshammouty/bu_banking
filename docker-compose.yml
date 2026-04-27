@@ -81,5 +81,30 @@ services:
       redis:
         condition: service_healthy
 
+  # ── Celery Beat (scheduler for periodic tasks) ──
+  # Fires: banking.process_scheduled_payments daily at 01:30 Europe/London
+  celery-beat:
+    build: .
+    restart: unless-stopped
+    command: celery -A extra_credit_union beat --loglevel=info
+    environment:
+      - DJANGO_SECRET_KEY=dev-secret-key-change-in-production
+      - POSTGRES_DB=chaseguard
+      - POSTGRES_USER=chaseguard_user
+      - POSTGRES_PASSWORD=chaseguard_pass_2025
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      celery:
+        condition: service_started
+
 volumes:
   postgres_data:

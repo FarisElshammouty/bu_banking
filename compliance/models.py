@@ -37,6 +37,10 @@ class AuditLog(models.Model):
     user_agent = models.TextField(blank=True)
     http_method = models.CharField(max_length=10, blank=True)
     status_code = models.IntegerField(null=True, blank=True)
+    request_id = models.CharField(
+        max_length=64, blank=True, db_index=True,
+        help_text='Correlation ID shared with log lines + error screens',
+    )
     timestamp = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -46,6 +50,7 @@ class AuditLog(models.Model):
             models.Index(fields=['user']),
             models.Index(fields=['action']),
             models.Index(fields=['resource']),
+            models.Index(fields=['request_id']),
         ]
         verbose_name = 'Audit Log'
         verbose_name_plural = 'Audit Logs'

@@ -10,7 +10,14 @@ User = get_user_model()
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
-    """Adds role and full name to JWT token claims."""
+    """Adds role and full name to JWT token claims.
+
+    Also enforces 2FA (TOTP) if the user has it enabled.
+    The client must include an `otp` field with a valid 6-digit TOTP code
+    or a single-use backup code.
+    """
+
+    otp = serializers.CharField(required=False, allow_blank=True, default='')
 
     @classmethod
     def get_token(cls, user):
@@ -19,6 +26,37 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         token['full_name'] = user.get_full_name()
         token['email'] = user.email
         return token
+
+    def validate(self, attrs):
+        otp = attrs.pop('otp', '') if 'otp' in attrs else ''
+        # Run the base validation first to confirm password
+        data = super().validate(attrs)
+
+        user = self.user
+        if getattr(user, 'totp_enabled', False):
+            import pyotp
+            code = (otp or '').strip()
+            if not code:
+                raise serializers.ValidationError({
+                    'otp': 'Two-factor authentication required.',
+                    'otp_required': True,
+                })
+            valid = False
+            if len(code) == 6 and code.isdigit():
+                valid = pyotp.TOTP(user.totp_secret).verify(code, valid_window=1)
+            if not valid:
+                # Try backup code (consumed on use)
+                codes = list(user.backup_codes or [])
+                if code.upper() in codes:
+                    codes.remove(code.upper())
+                    user.backup_codes = codes
+                    user.save(update_fields=['backup_codes'])
+                    valid = True
+            if not valid:
+                raise serializers.ValidationError({
+                    'otp': 'Invalid two-factor code.',
+                })
+        return data
 
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -98,3 +136,42 @@ class AdminUserSerializer(serializers.ModelSerializer):
             'is_active', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'email', 'created_at', 'updated_at']
+
+
+# ──────────────────────────────────────────────
+# Password reset & email verification
+# ──────────────────────────────────────────────
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    """Body of POST /auth/password/reset/request/.
+
+    We do NOT validate that the email maps to a real user — leaking
+    account existence is a known information disclosure issue. The view
+    handles the lookup and always responds 202 regardless.
+    """
+    email = serializers.EmailField()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    """Body of POST /auth/password/reset/confirm/.
+
+    Reuses Django's password validators (length, complexity, common-password
+    blacklist) so the new password meets the same bar as the original one.
+    """
+    token = serializers.CharField(write_only=True, max_length=128)
+    new_password = serializers.CharField(
+        write_only=True, validators=[validate_password],
+    )
+    new_password_confirm = serializers.CharField(write_only=True)
+
+    def validate(self, attrs):
+        if attrs['new_password'] != attrs['new_password_confirm']:
+            raise serializers.ValidationError(
+                {'new_password_confirm': 'Passwords do not match.'},
+            )
+        return attrs
+
+
+class EmailVerificationConfirmSerializer(serializers.Serializer):
+    """Body of POST /auth/email/verify/confirm/."""
+    token = serializers.CharField(write_only=True, max_length=128)

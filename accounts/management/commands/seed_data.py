@@ -3,10 +3,11 @@ Management command to seed the database with demo data.
 Creates users for each role, bank accounts, and sample transactions.
 Usage: python manage.py seed_data
 """
+from datetime import date, timedelta
 from decimal import Decimal
 from django.core.management.base import BaseCommand
 from django.contrib.auth import get_user_model
-from banking.models import BankAccount, Transaction, Beneficiary
+from banking.models import BankAccount, Transaction, Beneficiary, ScheduledPayment
 
 User = get_user_model()
 
@@ -165,6 +166,151 @@ class Command(BaseCommand):
             sort_code=alice_current.sort_code,
             defaults={'name': 'Alice Johnson'}
         )
+
+        # ── Create Scheduled Payments (demo) ──
+        today = date.today()
+        ScheduledPayment.objects.get_or_create(
+            user=customer1,
+            sender_account=alice_current,
+            receiver_account_number=bob_current.account_number,
+            receiver_sort_code=bob_current.sort_code,
+            nickname='Monthly rent to Bob',
+            defaults={
+                'amount': Decimal('750.00'),
+                'description': 'Rent — flatshare',
+                'frequency': ScheduledPayment.Frequency.MONTHLY,
+                'start_date': today,
+                'next_run_date': today + timedelta(days=5),
+                'status': ScheduledPayment.Status.ACTIVE,
+            },
+        )
+        ScheduledPayment.objects.get_or_create(
+            user=customer1,
+            sender_account=alice_current,
+            receiver_account_number=alice_savings.account_number,
+            receiver_sort_code=alice_savings.sort_code,
+            nickname='Weekly savings sweep',
+            defaults={
+                'amount': Decimal('100.00'),
+                'description': 'Auto-save from current',
+                'frequency': ScheduledPayment.Frequency.WEEKLY,
+                'start_date': today,
+                'next_run_date': today + timedelta(days=2),
+                'status': ScheduledPayment.Status.ACTIVE,
+            },
+        )
+        self.stdout.write('  Scheduled payments: 2 created for Alice')
+
+        # ── Create Sample Budgets (demo) ──
+        try:
+            from analytics.models import Budget, SpendingCategory, SavingsGoal
+
+            month_start = today.replace(day=1)
+            groceries = SpendingCategory.objects.filter(name='Groceries').first()
+            dining = SpendingCategory.objects.filter(name='Dining').first()
+            if groceries:
+                Budget.objects.get_or_create(
+                    user=customer1,
+                    category=groceries,
+                    month=month_start,
+                    defaults={'amount': Decimal('300.00')},
+                )
+            if dining:
+                Budget.objects.get_or_create(
+                    user=customer1,
+                    category=dining,
+                    month=month_start,
+                    defaults={'amount': Decimal('150.00')},
+                )
+
+            SavingsGoal.objects.get_or_create(
+                user=customer1,
+                name='Emergency Fund',
+                defaults={
+                    'target_amount': Decimal('5000.00'),
+                    'current_amount': Decimal('1250.00'),
+                    'target_date': today + timedelta(days=365),
+                    'linked_account': alice_savings,
+                    'icon': 'shield',
+                },
+            )
+            SavingsGoal.objects.get_or_create(
+                user=customer1,
+                name='Summer Holiday',
+                defaults={
+                    'target_amount': Decimal('2000.00'),
+                    'current_amount': Decimal('800.00'),
+                    'target_date': today + timedelta(days=180),
+                    'linked_account': alice_savings,
+                    'icon': 'plane',
+                },
+            )
+            self.stdout.write('  Budgets + savings goals: created for Alice')
+        except Exception as e:
+            self.stdout.write(self.style.WARNING(
+                f'  Skipped analytics seed ({e})'
+            ))
+
+        # ── Create Sample Notifications (demo) ──
+        try:
+            from notifications.models import Notification, notify
+            # Only seed if none exist for Alice (keep command idempotent)
+            if not Notification.objects.filter(user=customer1).exists():
+                notify(
+                    user=customer1,
+                    notification_type=Notification.NotificationType.TRANSFER_RECEIVED,
+                    severity='success',
+                    title='Payment Received: £1,200',
+                    message='You received £1,200 from Bob Smith (Freelance payment).',
+                    link='/transactions',
+                    amount='1200.00',
+                )
+                notify(
+                    user=customer1,
+                    notification_type=Notification.NotificationType.ROUNDUP_ACCRUED,
+                    severity='info',
+                    title='Round-up pot hit £25',
+                    message='Your spare-change savings keep growing. Nice work.',
+                    link='/accounts',
+                )
+                notify(
+                    user=customer1,
+                    notification_type=Notification.NotificationType.SECURITY,
+                    severity='warning',
+                    title='New device signed in',
+                    message='We noticed a login from a new device. If this was not you, secure your account.',
+                    link='/settings/security',
+                )
+                notify(
+                    user=customer1,
+                    notification_type=Notification.NotificationType.BUDGET_WARNING,
+                    severity='warning',
+                    title='Budget Warning: Dining',
+                    message='You are at 85% of your £150 Dining budget this month.',
+                    link='/wellness',
+                )
+            if not Notification.objects.filter(user=customer2).exists():
+                notify(
+                    user=customer2,
+                    notification_type=Notification.NotificationType.TRANSFER_SENT,
+                    severity='success',
+                    title='Transfer Sent: £50',
+                    message='Your £50 gift transfer to Alice completed.',
+                    link='/transactions',
+                )
+                notify(
+                    user=customer2,
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    severity='info',
+                    title='Welcome to ChaseGuard',
+                    message='Your account is fully verified. Explore savings, budgets, and goals.',
+                    link='/',
+                )
+            self.stdout.write('  Notifications: seeded for Alice and Bob')
+        except Exception as e:
+            self.stdout.write(self.style.WARNING(
+                f'  Skipped notifications seed ({e})'
+            ))
 
         self.stdout.write(self.style.SUCCESS(
             '\nSeed data created successfully!\n'

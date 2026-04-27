@@ -15,9 +15,13 @@ env/
 
 # Django
 db.sqlite3
+session.sqlite
 *.log
 staticfiles/
 media/
+
+# Generated CSV exports (statements, etc.)
+csv_exports/
 
 # Environment
 .env
