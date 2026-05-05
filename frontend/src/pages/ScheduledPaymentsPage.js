@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, Plus, Pause, Play, Trash2, Repeat, Calendar } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import {
+  CalendarClock, Plus, Pause, Play, Trash2, Repeat, Calendar, X,
+} from 'lucide-react';
 import { scheduledPaymentAPI, bankingAPI } from '../services/api';
 import { SkeletonDashboard } from '../components/LoadingSkeleton';
 
@@ -181,13 +184,81 @@ const ScheduledPaymentsPage = () => {
         </div>
       )}
 
-      {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>New Scheduled Payment</h2>
-              <button className="modal-close" onClick={() => setShowModal(false)}>×</button>
+      {showModal && createPortal(
+        <div
+          style={{
+            position: 'fixed', inset: 0, zIndex: 2000,
+            background: 'rgba(4, 6, 18, 0.72)',
+            backdropFilter: 'blur(4px)',
+            WebkitBackdropFilter: 'blur(4px)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: 20,
+            animation: 'tourFadeIn 0.18s ease-out',
+          }}
+          onClick={() => !saving && setShowModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%', maxWidth: 560,
+              maxHeight: 'calc(100vh - 40px)',
+              overflowY: 'auto',
+              background: 'linear-gradient(180deg, rgba(20, 28, 56, 0.98), rgba(11, 11, 28, 0.98))',
+              border: '1px solid rgba(0, 212, 255, 0.25)',
+              borderRadius: 16,
+              padding: 24,
+              boxShadow:
+                '0 30px 80px rgba(0, 0, 0, 0.6),' +
+                '0 0 0 1px rgba(0, 212, 255, 0.08) inset,' +
+                '0 0 32px rgba(0, 212, 255, 0.16)',
+              color: 'var(--text-primary)',
+              animation: 'tourCalloutIn 0.24s var(--easing-spring)',
+            }}
+          >
+            {/* Header */}
+            <div style={{
+              display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8,
+            }}>
+              <span style={{
+                width: 36, height: 36, borderRadius: 10,
+                background: 'rgba(0, 212, 255, 0.15)',
+                color: 'var(--accent-cyan)',
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              }}>
+                <CalendarClock size={18} />
+              </span>
+              <div style={{ flex: 1 }}>
+                <h3 style={{
+                  margin: 0, fontSize: 18, fontWeight: 700,
+                  fontFamily: 'var(--font-display)',
+                }}>
+                  New Scheduled Payment
+                </h3>
+                <p style={{
+                  margin: '2px 0 0',
+                  fontSize: 12, color: 'var(--text-muted)',
+                }}>
+                  Set up a one-off or recurring transfer.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !saving && setShowModal(false)}
+                disabled={saving}
+                className="btn btn-secondary"
+                style={{ width: 32, height: 32, padding: 0 }}
+                aria-label="Close"
+              >
+                <X size={14} />
+              </button>
             </div>
+
+            <hr style={{
+              border: 'none',
+              borderTop: '1px solid var(--glass-border)',
+              margin: '14px 0 18px',
+            }} />
+
             <form onSubmit={handleSubmit}>
               <div className="form-group">
                 <label>From account</label>
@@ -199,18 +270,20 @@ const ScheduledPaymentsPage = () => {
                   <option value="">Select account</option>
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.account_type} ****{a.account_number.slice(-4)} — {formatMoney(a.balance)}
+                      {a.account_type} ····{a.account_number.slice(-4)} — {formatMoney(a.balance)}
                     </option>
                   ))}
                 </select>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
                 <div className="form-group">
                   <label>Recipient account number</label>
                   <input
                     type="text"
                     value={form.receiver_account_number}
                     onChange={(e) => setForm({ ...form, receiver_account_number: e.target.value })}
+                    placeholder="8-digit account number"
                     maxLength={8}
                     required
                   />
@@ -227,25 +300,32 @@ const ScheduledPaymentsPage = () => {
                   />
                 </div>
               </div>
-              <div className="form-group">
-                <label>Nickname (optional)</label>
-                <input
-                  type="text"
-                  value={form.nickname}
-                  onChange={(e) => setForm({ ...form, nickname: e.target.value })}
-                  placeholder="e.g. Rent, Netflix, Gym"
-                />
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div className="form-group">
+                  <label>Nickname (optional)</label>
+                  <input
+                    type="text"
+                    value={form.nickname}
+                    onChange={(e) => setForm({ ...form, nickname: e.target.value })}
+                    placeholder="e.g. Rent, Netflix, Gym"
+                    maxLength={64}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Amount (GBP)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={form.amount}
+                    onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                    placeholder="0.00"
+                    required
+                  />
+                </div>
               </div>
-              <div className="form-group">
-                <label>Amount (GBP)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.amount}
-                  onChange={(e) => setForm({ ...form, amount: e.target.value })}
-                  required
-                />
-              </div>
+
               <div className="form-group">
                 <label>Frequency</label>
                 <select
@@ -258,6 +338,7 @@ const ScheduledPaymentsPage = () => {
                   <option value="monthly">Monthly</option>
                 </select>
               </div>
+
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div className="form-group">
                   <label>Start date</label>
@@ -277,21 +358,53 @@ const ScheduledPaymentsPage = () => {
                   />
                 </div>
               </div>
+
               <div className="form-group">
                 <label>Reference / memo</label>
                 <input
                   type="text"
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  placeholder="Shows up on the receiver's statement"
                   maxLength={255}
                 />
               </div>
-              <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Scheduling…' : 'Schedule payment'}
-              </button>
+
+              {error && (
+                <div className="alert alert-danger" style={{ marginBottom: 14, fontSize: 13 }}>
+                  {error}
+                </div>
+              )}
+
+              {/* Footer actions */}
+              <div style={{
+                display: 'flex', gap: 8, justifyContent: 'flex-end',
+                marginTop: 8, paddingTop: 14,
+                borderTop: '1px solid var(--glass-border)',
+              }}>
+                <button
+                  type="button"
+                  onClick={() => !saving && setShowModal(false)}
+                  disabled={saving}
+                  className="btn btn-secondary"
+                  style={{ width: 'auto', padding: '8px 14px' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="btn btn-primary"
+                  style={{ width: 'auto', padding: '8px 18px' }}
+                >
+                  <CalendarClock size={14} />
+                  {saving ? 'Scheduling…' : 'Schedule payment'}
+                </button>
+              </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

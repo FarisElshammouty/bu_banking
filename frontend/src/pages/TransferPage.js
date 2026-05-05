@@ -31,10 +31,16 @@ const TransferPage = () => {
     receiver_sort_code: '',
     amount: '',
     description: '',
+    otp: '',
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  // When the backend signals step_up_required the form swaps to a
+  // dedicated OTP entry mode. The reason is shown so the customer
+  // understands WHY this transfer is being challenged ("amount £700
+  // exceeds £500" or "first-time recipient over £100").
+  const [stepUp, setStepUp] = useState({ required: false, reason: '' });
   const navigate = useNavigate();
 
   // The idempotency key persists across retries of the same logical
@@ -73,20 +79,39 @@ const TransferPage = () => {
         idempotencyKey: idempotencyKeyRef.current,
       });
       setSuccess('Transfer completed successfully!');
-      // Rotate the key now that the operation has settled — the next
-      // submit is a different logical transfer and deserves its own slot.
       idempotencyKeyRef.current = generateIdempotencyKey();
+      setStepUp({ required: false, reason: '' });
       setTimeout(() => navigate('/transactions'), 2000);
     } catch (err) {
       const data = err.response?.data;
+      // Step-up auth signal: backend returned 400 with step_up_required
+      // (high-amount or new-beneficiary transfer for a 2FA-enabled user).
+      // Switch UI into OTP-prompt mode rather than treating it as a
+      // generic error. The customer enters their TOTP code and submits
+      // again with the same idempotency key.
+      if (data && (data.step_up_required || data.otp)) {
+        const requiresStepUp = data.step_up_required ||
+          (Array.isArray(data.otp) && data.otp.some((m) => /two-factor|invalid two-factor/i.test(m)));
+        if (requiresStepUp) {
+          setStepUp({
+            required: true,
+            reason: data.reason || '',
+          });
+          // Show a focused prompt instead of the raw "otp required" message.
+          if (Array.isArray(data.otp) && /invalid/i.test(data.otp[0] || '')) {
+            setError('Invalid two-factor code — try again.');
+          } else {
+            setError('');
+          }
+          return;
+        }
+      }
       if (typeof data === 'object') {
         const messages = Object.values(data).flat();
         setError(messages.join(' '));
       } else {
         setError('Transfer failed. Please try again.');
       }
-      // Deliberately DO NOT rotate the key here — the whole point of
-      // idempotency is that the user can safely retry after a failure.
     } finally {
       setLoading(false);
     }
@@ -182,8 +207,52 @@ const TransferPage = () => {
             />
           </div>
 
+          {/* Risk-based step-up: prompt for the user's TOTP code only
+              when the backend has flagged this specific transfer as
+              high-risk (large amount or new beneficiary >£100). The
+              same form posts back; the OTP rides alongside the rest
+              of the transfer payload. */}
+          {stepUp.required && (
+            <div className="form-group" style={{
+              padding: 14,
+              borderRadius: 10,
+              background: 'rgba(255,165,2,0.08)',
+              border: '1px solid rgba(255,165,2,0.3)',
+              marginTop: 16,
+            }}>
+              <label style={{ color: 'var(--accent-orange)', fontWeight: 600 }}>
+                ⚠ Two-factor code required
+              </label>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 10 }}>
+                We need a fresh authenticator code because{' '}
+                {stepUp.reason || 'this transfer is high-risk'}. Open Microsoft
+                Authenticator (or your TOTP app) and enter the 6-digit code.
+              </div>
+              <input
+                name="otp"
+                value={form.otp}
+                onChange={handleChange}
+                placeholder="123456"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={8}
+                autoFocus
+                style={{
+                  width: '100%', padding: '10px 14px',
+                  fontFamily: 'var(--font-mono)', fontSize: 18, letterSpacing: 4,
+                  textAlign: 'center',
+                }}
+              />
+            </div>
+          )}
+
           <button type="submit" className={`btn btn-primary${loading ? ' btn-loading' : ''}`} disabled={loading}>
-            <Send size={16} /> {loading ? 'Processing' : 'Send Transfer'}
+            <Send size={16} />
+            {loading
+              ? 'Processing'
+              : stepUp.required
+                ? 'Verify code & send'
+                : 'Send Transfer'}
           </button>
         </form>
       </div>

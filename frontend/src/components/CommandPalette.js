@@ -5,6 +5,7 @@ import {
   LayoutDashboard, CreditCard, Send, History, ShieldAlert, Bell, Settings,
   Clock, Building2, BarChart3, FileWarning, Heart, Wallet, Target,
   ShieldCheck, CalendarClock, Activity, Search, CornerDownLeft, LogOut,
+  Wifi,
 } from 'lucide-react';
 
 /**
@@ -25,6 +26,7 @@ const ALL_COMMANDS = [
   { id: 'wellness',    label: 'Financial Wellness', path: '/wellness',   icon: Heart,           roles: ['customer'] },
   { id: 'budgets',     label: 'Budgets',           path: '/budgets',     icon: Wallet,          roles: ['customer'] },
   { id: 'goals',       label: 'Savings Goals',     path: '/goals',       icon: Target,          roles: ['customer'] },
+  { id: 'my-cards',    label: 'My Cards (NFC)',    path: '/my-cards',    icon: Wifi,            roles: ['customer'], hint: 'Cards' },
   // Security / settings
   { id: 'security',    label: 'Security Settings', path: '/settings/security', icon: ShieldCheck, roles: ['customer', 'teller', 'compliance', 'admin'] },
   { id: 'notifications', label: 'Notifications',   path: '/notifications', icon: Bell,          roles: ['customer', 'teller', 'compliance', 'admin'] },
@@ -37,6 +39,7 @@ const ALL_COMMANDS = [
   { id: 'fraud-pending', label: 'Pending Reviews', path: '/fraud/pending', icon: Clock,         roles: ['compliance', 'admin'] },
   // Admin
   { id: 'admin',       label: 'System Health',     path: '/admin',       icon: Activity,        roles: ['admin'] },
+  { id: 'payment-cards', label: 'NFC Payment Cards', path: '/payment-cards', icon: Wifi,        roles: ['admin'], hint: 'Cards' },
   { id: 'top-spenders', label: 'Top Spenders',     path: '/reports/top-spenders', icon: BarChart3, roles: ['admin'] },
   { id: 'sanctioned',  label: 'Sanctioned Report', path: '/reports/sanctioned', icon: FileWarning, roles: ['admin'] },
 ];

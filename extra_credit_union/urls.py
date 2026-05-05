@@ -27,6 +27,8 @@ urlpatterns = [
     path('api/v1/notifications/', include('notifications.urls')),
     path('api/v1/scheduled-payments/', include('banking.urls_scheduled')),
     path('api/v1/admin/', include('accounts.urls_admin')),
+    path('api/v1/payment-cards/', include('payment_cards.urls')),
+    path('api/v1/chatbot/', include('chatbot.urls')),
 
     # API Documentation
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),

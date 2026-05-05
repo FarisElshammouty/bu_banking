@@ -150,38 +150,120 @@ class TestSavingsGoal:
         )
         assert goal.is_complete is True
 
+    def _make_funded_account(self, customer, balance='1000.00'):
+        """Helper — the autouse `disable_account_signal` fixture
+        prevents the post-save hook from creating accounts, so each
+        test that needs one creates it explicitly."""
+        from banking.models import BankAccount
+        return BankAccount.objects.create(
+            owner=customer,
+            account_type='current',
+            balance=Decimal(balance),
+        )
+
     def test_contribute_to_goal(self, customer_client, customer):
+        source = self._make_funded_account(customer, '1000.00')
         goal = SavingsGoal.objects.create(
             user=customer, name='Car', target_amount=Decimal('1000'),
         )
+        starting = source.balance
         response = customer_client.post(
             f'/api/v1/analytics/goals/{goal.id}/contribute/',
-            {'amount': '100.00'},
+            {'amount': '100.00', 'source_account_id': str(source.id)},
         )
         assert response.status_code == 200
         goal.refresh_from_db()
+        source.refresh_from_db()
         assert goal.current_amount == Decimal('100.00')
+        # Balance must have moved out of the source account too.
+        assert source.balance == starting - Decimal('100.00')
 
     def test_contribute_marks_complete(self, customer_client, customer):
+        source = self._make_funded_account(customer, '500.00')
         goal = SavingsGoal.objects.create(
             user=customer, name='Car', target_amount=Decimal('100'),
         )
         customer_client.post(
             f'/api/v1/analytics/goals/{goal.id}/contribute/',
-            {'amount': '100.00'},
+            {'amount': '100.00', 'source_account_id': str(source.id)},
         )
         goal.refresh_from_db()
         assert goal.status == SavingsGoal.GoalStatus.COMPLETED
 
     def test_contribute_invalid_amount(self, customer_client, customer):
+        source = self._make_funded_account(customer, '500.00')
         goal = SavingsGoal.objects.create(
             user=customer, name='Car', target_amount=Decimal('1000'),
         )
         response = customer_client.post(
             f'/api/v1/analytics/goals/{goal.id}/contribute/',
-            {'amount': '-5'},
+            {'amount': '-5', 'source_account_id': str(source.id)},
         )
         assert response.status_code == 400
+
+    def test_contribute_insufficient_funds(self, customer_client, customer):
+        """Contributing more than the source account holds must fail
+        cleanly without partially mutating either side."""
+        source = self._make_funded_account(customer, '50.00')
+        goal = SavingsGoal.objects.create(
+            user=customer, name='Yacht', target_amount=Decimal('100000'),
+        )
+        starting_balance = source.balance
+        response = customer_client.post(
+            f'/api/v1/analytics/goals/{goal.id}/contribute/',
+            {'amount': '999.00', 'source_account_id': str(source.id)},
+        )
+        assert response.status_code == 400
+        goal.refresh_from_db()
+        source.refresh_from_db()
+        assert goal.current_amount == Decimal('0.00')
+        assert source.balance == starting_balance
+
+    def test_contribute_fires_budget_alerts(self, customer_client, customer):
+        """A goal contribution that pushes the user over a category
+        budget should fire BUDGET_EXCEEDED — same as a transfer would.
+
+        Regression for the bug where card payments + goal contributions
+        bypassed `check_budget_alerts`, so a customer maxing their
+        budget by saving rather than spending got no warning. Once the
+        check runs on every money-movement path, this test catches a
+        regression on the savings-goal path.
+        """
+        from datetime import date
+        from notifications.models import Notification
+
+        source = self._make_funded_account(customer, '500.00')
+        # Create a category whose keywords match our goal description.
+        # The contribute path writes a Transaction with description
+        # "Saved to: <goal name>", so we put "saved" in the keywords
+        # to make the categorization rule fire.
+        cat = SpendingCategory.objects.create(
+            name='SavingsTransfers',
+            keywords='saved',
+            color='#2ECC71',
+        )
+        # Tight budget so the contribution immediately crosses 100%.
+        Budget.objects.create(
+            user=customer,
+            category=cat,
+            amount=Decimal('50.00'),
+            month=date.today().replace(day=1),
+        )
+        goal = SavingsGoal.objects.create(
+            user=customer, name='Holiday', target_amount=Decimal('1000'),
+        )
+        before = Notification.objects.filter(user=customer).count()
+        response = customer_client.post(
+            f'/api/v1/analytics/goals/{goal.id}/contribute/',
+            {'amount': '100.00', 'source_account_id': str(source.id)},
+        )
+        assert response.status_code == 200
+        # A BUDGET_EXCEEDED notification should have landed.
+        assert Notification.objects.filter(
+            user=customer,
+            notification_type=Notification.NotificationType.BUDGET_EXCEEDED,
+        ).exists(), 'Goal contribution did not fire BUDGET_EXCEEDED'
+        assert Notification.objects.filter(user=customer).count() > before
 
     def test_cannot_view_others_goals(self, customer_client, make_user, customer):
         other = make_user('other@example.com', role='customer')

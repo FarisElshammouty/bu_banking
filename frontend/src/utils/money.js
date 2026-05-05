@@ -33,9 +33,12 @@ export function moneyToPence(input) {
   if (!s) return 0n;
   const negative = s.startsWith('-');
   const body = negative ? s.slice(1) : s;
-  if (!/^\d+(\.\d{0,8})?$/.test(body)) return 0n;
+  // Accept any number of decimals after the dot — Django's Sum() can
+  // return strings like "1395.80000000000" (full Decimal precision).
+  // The previous {0,8} cap silently parsed those as 0n, which then
+  // rendered as £0.00 in the UI. We truncate everything past 2 dp.
+  if (!/^\d+(\.\d+)?$/.test(body)) return 0n;
   const [whole, frac = ''] = body.split('.');
-  // Pad / truncate to exactly 2 decimal places.
   const fracPadded = (frac + '00').slice(0, 2);
   const pence = BigInt(whole) * PENCE_PER_POUND + BigInt(fracPadded || '0');
   return negative ? -pence : pence;

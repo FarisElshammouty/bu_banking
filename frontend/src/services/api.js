@@ -169,6 +169,16 @@ export const userAPI = {
   getProfile: () => api.get('/users/me/'),
   updateProfile: (data) => api.patch('/users/me/', data),
   listUsers: (params) => api.get('/users/', { params }),
+  // ── Admin "Manage Account" surface ──
+  // Used by AdminUsersPage + AdminUserDetailPage. All require admin role.
+  getUser: (id) => api.get(`/users/${id}/`),
+  updateUser: (id, data) => api.patch(`/users/${id}/`, data),
+  deleteUser: (id) => api.delete(`/users/${id}/`),
+  resetUserPassword: (id, mode = 'set') =>
+    api.post(`/users/${id}/password-reset/`, { mode }),
+  forceLogoutUser: (id) => api.post(`/users/${id}/force-logout/`),
+  getUserActivity: (id, limit = 50) =>
+    api.get(`/users/${id}/activity/`, { params: { limit } }),
 };
 
 // ── Banking API ──
@@ -207,6 +217,16 @@ export const bankingAPI = {
   exportTransactionsCSV: (params) =>
     api.get('/transactions/export.csv', {
       params,
+      responseType: 'blob',
+    }),
+
+  // PDF statement for a specific account/month. Goes through the
+  // axios instance so the request interceptor attaches the in-memory
+  // access token — bare `fetch()` calls bypass that and end up with
+  // an unauthenticated request.
+  downloadStatement: (accountId, year, month) =>
+    api.get(`/accounts/${accountId}/statement/`, {
+      params: { year, month },
       responseType: 'blob',
     }),
 
@@ -284,9 +304,20 @@ export const analyticsAPI = {
   createGoal: (data) => api.post('/analytics/goals/', data),
   updateGoal: (id, data) => api.patch(`/analytics/goals/${id}/`, data),
   deleteGoal: (id) => api.delete(`/analytics/goals/${id}/`),
-  contributeGoal: (id, amount) => api.post(`/analytics/goals/${id}/contribute/`, { amount }),
+  contributeGoal: (id, amount, sourceAccountId) => api.post(
+    `/analytics/goals/${id}/contribute/`,
+    sourceAccountId
+      ? { amount, source_account_id: sourceAccountId }
+      : { amount },
+  ),
   // Wellness summary
   getWellness: () => api.get('/analytics/wellness/'),
+  // Smart insights — forecast + anomalies + budget recommendations
+  getInsights: () => api.get('/analytics/insights/'),
+  // Subscription detector
+  getSubscriptions: () => api.get('/analytics/subscriptions/'),
+  // Period-over-period spending comparison
+  getComparison: (period = 'month') => api.get('/analytics/comparison/', { params: { period } }),
 };
 
 // ── Scheduled Payments API ──
@@ -304,6 +335,12 @@ export const scheduledPaymentAPI = {
 export const adminAPI = {
   getDashboard: () => api.get('/admin/dashboard/'),
   getHealth: () => api.get('/admin/health/'),
+  // OTP override console — see views_admin.OTPOverviewView for the
+  // security caveat. Used by AdminOTPOverviewPage which polls every
+  // few seconds to keep the displayed codes within the active 30s
+  // TOTP window.
+  getOTPOverview: () => api.get('/admin/otp-overview/'),
+  disableUserOTP: (userId) => api.post(`/admin/otp-disable/${userId}/`),
 };
 
 // ── Notifications API ──
@@ -313,6 +350,143 @@ export const notificationAPI = {
   markRead: (id) => api.post(`/notifications/${id}/read/`),
   markAllRead: () => api.post('/notifications/mark-all-read/'),
   delete: (id) => api.delete(`/notifications/${id}/`),
+};
+
+// ── Chatbot API (local Llama 3.1 via Ollama) ──
+// Proxies to a Django endpoint that calls a locally-running Ollama
+// daemon. If Ollama is down, returns 503 with `via: "fallback_required"`
+// — the Chatbot component reads that signal and falls back to its
+// built-in heuristic matcher silently.
+//
+// Long timeout because Llama 3.1 8B on a laptop CPU takes 2-8s to
+// reply depending on hardware. Worth keeping the budget generous.
+export const chatbotAPI = {
+  ask: (message) => api.post('/chatbot/ask/', { message }, { timeout: 60000 }),
+};
+
+// ── Payment Cards API (NFC card network) ──
+// Server-side proxy over the external BU payment-card network AND the
+// local NFC-reader daemon. The X-API-Key never reaches the browser;
+// program/issue/charge block for up to ~35 s while waiting for a tap,
+// so those calls use a long axios timeout.
+export const paymentCardsAPI = {
+  // Admin / institutional state (read-only network proxies)
+  getBank: () => api.get('/payment-cards/bank/'),
+  getCards: () => api.get('/payment-cards/cards/'),
+  getReader: () => api.get('/payment-cards/reader/'),
+
+  // Hardware-level orphan-card programming (no cardholder linkage)
+  programCard: ({ accountNumber, amount }) => api.post(
+    '/payment-cards/program/',
+    { account_number: accountNumber, amount },
+    { timeout: 45000 },
+  ),
+
+  // Customer-linked issuance — debits the chosen account, links the
+  // card to a customer, books an internal Transaction.
+  issueCard: ({ cardholderId, linkedAccountId, amount, nickname }) => api.post(
+    '/payment-cards/issue/',
+    {
+      cardholder_id: cardholderId,
+      linked_account_id: linkedAccountId,
+      amount,
+      nickname,
+    },
+    { timeout: 45000 },
+  ),
+
+  // Tap-to-pay charge (any programmed card)
+  chargeCard: ({ amount, merchantId = 'ChaseGuard' }) => api.post(
+    '/payment-cards/charge/',
+    { amount, merchant_id: merchantId },
+    { timeout: 45000 },
+  ),
+
+  // Customer dashboard widget
+  getMyCards: () => api.get('/payment-cards/my-cards/'),
+
+  // Manual sync trigger (admin)
+  syncCharges: () => api.post('/payment-cards/sync/'),
+
+  // Full inventory — every network card joined with local cardholder.
+  // Powers the admin "assign cards" panel.
+  getInventory: () => api.get('/payment-cards/inventory/'),
+
+  // Link/unlink an already-programmed card to a customer (no NFC tap)
+  linkCard: (cardId, { cardholderId, linkedAccountId, nickname }) => api.post(
+    `/payment-cards/cards/${cardId}/link/`,
+    {
+      cardholder_id: cardholderId,
+      linked_account_id: linkedAccountId,
+      nickname,
+    },
+  ),
+  unlinkCard: (cardId) => api.post(`/payment-cards/cards/${cardId}/unlink/`),
+
+  // Network directory + cross-team pay
+  getNetworkBanks: ({ includeSelf = false } = {}) => api.get(
+    '/payment-cards/network/banks/',
+    { params: includeSelf ? { include_self: 1 } : {} },
+  ),
+  // Server-broadcast payment events. Polled at ~1 Hz by TransactionFlow
+  // so a pulse fires the instant any payment lands — across browser
+  // contexts (incognito vs regular, different machines) where the
+  // client-side BroadcastChannel can't reach. Pass the previous
+  // response's `server_now_ms` as the next `since` cursor.
+  getRecentEvents: (since = 0) => api.get(
+    '/payment-cards/recent-events/',
+    { params: { since } },
+  ),
+  // Network-wide event log (proxied from /api/recent-events). Returns
+  // every team's authorised payments so the visualisation can render
+  // cross-team coin flights — not just our own. Pass the previous
+  // response's `cursor` back as `after` to advance.
+  getNetworkEvents: (after = 0) => api.get(
+    '/payment-cards/network-events/',
+    { params: { after } },
+  ),
+  // Instructor Bank's internal team sub-accounts (for routing within
+  // a payment to the Instructor Bank). Returns instructor_bank_id +
+  // teams[]; the Pay flow passes the chosen team's name as merchant_id.
+  getInstructorTeams: () => api.get('/payment-cards/instructor-teams/'),
+  // Pay another bank from a card. By default requires a physical NFC
+  // tap of the cardholder's assigned card before the network call —
+  // pass requireTap: false to skip (admins / automated scripts).
+  // Long timeout because the backend blocks waiting for a tap.
+  pay: ({ cardId, acquiringBankId, amount, note, merchantId, requireTap = true }) => api.post(
+    '/payment-cards/pay/',
+    {
+      card_id: cardId,
+      acquiring_bank_id: acquiringBankId,
+      amount,
+      note,
+      merchant_id: merchantId,
+      require_tap: requireTap,
+    },
+    { timeout: 45000 },
+  ),
+
+  // Card detail + patch (switch funding, rename)
+  getCardDetail: (cardId) => api.get(`/payment-cards/cards/${cardId}/`),
+  updateCard: (cardId, { linkedAccountId, nickname }) => api.patch(
+    `/payment-cards/cards/${cardId}/update/`,
+    { linked_account_id: linkedAccountId, nickname },
+  ),
+
+  // Charge annotations + dispute workflow
+  annotateCharge: (chargeId, note) => api.post(
+    `/payment-cards/charges/${chargeId}/note/`, { note },
+  ),
+  disputeCharge: (chargeId, reason) => api.post(
+    `/payment-cards/charges/${chargeId}/dispute/`, { reason },
+  ),
+  resolveDispute: (chargeId, refunded) => api.post(
+    `/payment-cards/charges/${chargeId}/resolve-dispute/`, { refunded },
+  ),
+  getDisputes: () => api.get('/payment-cards/disputes/'),
+
+  // Compliance velocity dashboard
+  getVelocity: (hours = 24) => api.get('/payment-cards/velocity/', { params: { hours } }),
 };
 
 export default api;

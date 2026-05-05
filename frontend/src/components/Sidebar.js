@@ -8,6 +8,7 @@ import {
   Building2, BarChart3, FileWarning,
   Heart, Wallet, Target, ShieldCheck, CalendarClock, Activity,
   ChevronsLeft, ChevronsRight, Search, Command, Sparkles,
+  Wifi, ArrowLeftRight, Repeat, KeyRound, Users, Banknote,
 } from 'lucide-react';
 
 /**
@@ -23,7 +24,9 @@ const NAV_BY_ROLE = {
     { section: 'Banking', items: [
       { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { path: '/accounts', label: 'Accounts', icon: CreditCard },
-      { path: '/transfer', label: 'Send Money', icon: Send },
+      { path: '/my-cards', label: 'My Cards', icon: Wifi },
+      { path: '/pay', label: 'Pay', icon: Send },
+      { path: '/transfer', label: 'Internal Transfer', icon: ArrowLeftRight },
       { path: '/scheduled-payments', label: 'Scheduled', icon: CalendarClock },
       { path: '/transactions', label: 'History', icon: History },
     ]},
@@ -31,6 +34,7 @@ const NAV_BY_ROLE = {
       { path: '/wellness', label: 'Overview', icon: Heart },
       { path: '/budgets', label: 'Budgets', icon: Wallet },
       { path: '/goals', label: 'Goals', icon: Target },
+      { path: '/subscriptions', label: 'Subscriptions', icon: Repeat },
     ]},
     { section: 'Account', items: [
       { path: '/settings/security', label: 'Security', icon: ShieldCheck },
@@ -39,6 +43,7 @@ const NAV_BY_ROLE = {
   teller: [
     { section: 'Operations', items: [
       { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { path: '/teller/deposit', label: 'Process Deposit', icon: Banknote },
       { path: '/accounts', label: 'All Accounts', icon: CreditCard },
       { path: '/transactions', label: 'Transactions', icon: History },
       { path: '/businesses', label: 'Businesses', icon: Building2 },
@@ -49,8 +54,9 @@ const NAV_BY_ROLE = {
       { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
       { path: '/transactions', label: 'Transactions', icon: History },
       { path: '/businesses', label: 'Businesses', icon: Building2 },
+      { path: '/network', label: 'Network Directory', icon: Building2 },
     ]},
-    { section: 'Fraud Center', items: [
+    { section: 'Fraud Centre', items: [
       { path: '/fraud', label: 'Overview', icon: ShieldAlert },
       { path: '/fraud/alerts', label: 'Alerts', icon: Bell },
       { path: '/fraud/rules', label: 'Rules', icon: Settings },
@@ -64,8 +70,14 @@ const NAV_BY_ROLE = {
       { path: '/accounts', label: 'Accounts', icon: CreditCard },
       { path: '/transactions', label: 'Transactions', icon: History },
       { path: '/businesses', label: 'Businesses', icon: Building2 },
+      { path: '/admin/users', label: 'Manage Users', icon: Users },
+      { path: '/admin/otp', label: 'OTP Override', icon: KeyRound },
     ]},
-    { section: 'Fraud Center', items: [
+    { section: 'Payment Network', items: [
+      { path: '/payment-cards', label: 'NFC Cards', icon: Wifi },
+      { path: '/network', label: 'Network Directory', icon: Building2 },
+    ]},
+    { section: 'Fraud Centre', items: [
       { path: '/fraud', label: 'Overview', icon: ShieldAlert },
       { path: '/fraud/alerts', label: 'Alerts', icon: Bell },
       { path: '/fraud/rules', label: 'Rules', icon: Settings },
@@ -191,6 +203,7 @@ const Sidebar = ({ onOpenPalette }) => {
                       className={`sidebar-link ${active ? 'is-active' : ''}`}
                       aria-current={active ? 'page' : undefined}
                       title={collapsed ? item.label : undefined}
+                      data-tour={`nav-${item.path.replace(/\//g, '-').replace(/^-/, '')}`}
                     >
                       <item.icon size={17} aria-hidden="true" />
                       {!collapsed && <span>{item.label}</span>}

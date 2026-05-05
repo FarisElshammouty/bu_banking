@@ -34,13 +34,14 @@ class FraudAlertSerializer(serializers.ModelSerializer):
         model = FraudAlert
         fields = [
             'id', 'transaction', 'transaction_detail', 'rule', 'rule_name',
-            'score_contribution', 'status', 'assigned_to', 'assigned_to_email',
+            'score_contribution', 'explanation', 'status',
+            'assigned_to', 'assigned_to_email',
             'resolution_notes', 'resolved_by', 'resolved_by_email',
             'resolved_at', 'created_at',
         ]
         read_only_fields = [
             'id', 'transaction', 'transaction_detail', 'rule', 'rule_name',
-            'score_contribution', 'resolved_by', 'resolved_by_email',
+            'score_contribution', 'explanation', 'resolved_by', 'resolved_by_email',
             'resolved_at', 'created_at',
         ]
 

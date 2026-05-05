@@ -63,6 +63,11 @@ class FraudAlert(models.Model):
     score_contribution = models.PositiveIntegerField(
         default=0, help_text='Points this trigger contributed to the risk score'
     )
+    # Explainability payload: list of {factor, contribution, detail}
+    # describing WHY the score is what it is. Compliance-grade: every
+    # alert can be defended with a per-feature breakdown rather than
+    # an opaque number.
+    explanation = models.JSONField(default=list, blank=True)
     status = models.CharField(
         max_length=20,
         choices=AlertStatus.choices,

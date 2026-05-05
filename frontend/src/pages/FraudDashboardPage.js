@@ -44,7 +44,7 @@ const FraudDashboardPage = () => {
   return (
     <div className="page-enter">
       <div className="page-header">
-        <h1><ShieldAlert size={24} /> Fraud Detection Center</h1>
+        <h1><ShieldAlert size={24} /> Fraud Detection Centre</h1>
         <span className="badge badge-live">LIVE</span>
       </div>
 
@@ -89,6 +89,7 @@ const FraudDashboardPage = () => {
                 <YAxis
                   tick={{ fill: 'rgba(255,255,255,0.4)' }}
                   axisLine={{ stroke: 'rgba(255,255,255,0.1)' }}
+                  allowDecimals={false}
                 />
                 <Tooltip
                   contentStyle={{

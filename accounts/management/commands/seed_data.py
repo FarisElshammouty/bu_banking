@@ -130,6 +130,53 @@ class Command(BaseCommand):
         )
         self.stdout.write(f'  Bob current: {bob_current.account_number} (£{bob_current.balance})')
 
+        # ── Customers 3-10 ──
+        # Eight more customers so we have one per NFC card on the
+        # payment network (10 cards = 10 customers, 1:1). Each gets a
+        # single current account with a small starter balance — the
+        # teller can top it up further during the demo. The admin can
+        # then link card #N to customer #N via the Payment Cards page.
+        EXTRA_CUSTOMERS = [
+            ('charlie', 'Charlie',  'Wong',     '07700900003', '15 Lansdowne Road',  'BH1 1RT', '350.00'),
+            ('dave',    'Dave',     'Patel',    '07700900004', '28 Old Christchurch','BH1 1JE', '780.00'),
+            ('eve',     'Eve',      'Reynolds', '07700900005', '7 Bath Road',        'BH1 2EN', '1240.00'),
+            ('frank',   'Frank',    'Mueller',  '07700900006', '92 Charminster Rd',  'BH8 8UH', '95.00'),
+            ('grace',   'Grace',    'Okafor',   '07700900007', '11 Cavendish Place', 'BH1 1RJ', '2100.00'),
+            ('henry',   'Henry',    'Tanaka',   '07700900008', '54 Westover Road',   'BH1 2BU', '430.00'),
+            ('iris',    'Iris',     'Novak',    '07700900009', '3 Boscombe Spa Rd',  'BH5 1AY', '1875.50'),
+            ('amr',     'Amr',      'Nader',    '07700900010', '21 Wimborne Road',   'BH2 6NJ', '600.00'),
+        ]
+        extra_customers = []
+        for username, first, last, phone, addr, postcode, bal in EXTRA_CUSTOMERS:
+            user, _ = User.objects.get_or_create(
+                email=f'{username}@example.com',
+                defaults={
+                    'username': username,
+                    'first_name': first,
+                    'last_name': last,
+                    'role': User.Role.CUSTOMER,
+                    'phone_number': phone,
+                    'address_line_1': addr,
+                    'city': 'Bournemouth',
+                    'postcode': postcode,
+                    'is_verified': True,
+                },
+            )
+            user.set_password('Customer123!')
+            user.save()
+            account, _ = BankAccount.objects.get_or_create(
+                owner=user,
+                account_type=BankAccount.AccountType.CURRENT,
+                defaults={
+                    'balance': Decimal(bal),
+                    # Spread sort codes a bit so the demo doesn't look
+                    # like a single branch.
+                    'sort_code': '12-34-58',
+                },
+            )
+            extra_customers.append((user, account))
+            self.stdout.write(f'  {first} {last}: {account.account_number} (£{account.balance})')
+
         # ── Create Sample Transactions ──
         txns = [
             ('Rent payment', alice_current, bob_current, '750.00', 'completed'),
@@ -151,6 +198,48 @@ class Command(BaseCommand):
                     'initiated_by': sender.owner,
                 }
             )
+
+        # ── Seed monthly recurring charges so the subscription detector
+        # has something to find. The detector clusters by (merchant text
+        # before the first digit, amount ±£0.50) and needs ≥3 occurrences
+        # with ~30-day spacing within the last 180 days. We create 5
+        # charges per merchant going back from today at 30-day intervals
+        # so detection is reliable. Balances aren't decremented (matches
+        # the existing seed pattern — these are historical snapshots).
+        from django.utils import timezone as _tz
+        now_ts = _tz.now()
+        recurring_subs = [
+            ('Netflix', '10.99', 5),
+            ('Spotify Premium', '4.99', 5),
+            ('PureGym', '24.99', 5),
+            ('Vodafone Mobile', '18.50', 4),
+        ]
+        for merchant, amount, occurrences in recurring_subs:
+            for i in range(occurrences):
+                # 0 = ~2 days ago (most recent), then -32, -62, -92, -122 days back.
+                # Spacing of 30 days ±2 jitter so it looks more natural.
+                jitter_days = (i * 30) + 2 + (i % 3)
+                txn_time = now_ts - timedelta(days=jitter_days)
+                # get_or_create keyed on (sender, description, amount,
+                # day-bucket) so re-running seed_data is idempotent.
+                day_bucket = txn_time.date().isoformat()
+                txn, created = Transaction.objects.get_or_create(
+                    sender_account=alice_current,
+                    description=f'{merchant} {day_bucket}',
+                    amount=Decimal(amount),
+                    defaults={
+                        'receiver_account': None,
+                        'transaction_type': Transaction.TransactionType.PAYMENT,
+                        'status': 'completed',
+                        'initiated_by': alice_current.owner,
+                    },
+                )
+                if created:
+                    # Backdate created_at — auto_now_add ignored the
+                    # value passed to create(). .update() bypasses it.
+                    Transaction.objects.filter(pk=txn.pk).update(
+                        created_at=txn_time,
+                    )
 
         # ── Create Beneficiaries ──
         Beneficiary.objects.get_or_create(
@@ -318,6 +407,16 @@ class Command(BaseCommand):
             '  Admin:      admin@chaseguard.co.uk / Admin123!\n'
             '  Compliance: compliance@chaseguard.co.uk / Compliance123!\n'
             '  Teller:     teller@chaseguard.co.uk / Teller123!\n'
-            '  Customer 1: alice@example.com / Customer123!\n'
-            '  Customer 2: bob@example.com / Customer123!\n'
+            '\n'
+            '  10 Customers (all use password Customer123!):\n'
+            '    1. alice@example.com    (Alice Johnson)\n'
+            '    2. bob@example.com      (Bob Smith)\n'
+            '    3. charlie@example.com  (Charlie Wong)\n'
+            '    4. dave@example.com     (Dave Patel)\n'
+            '    5. eve@example.com      (Eve Reynolds)\n'
+            '    6. frank@example.com    (Frank Mueller)\n'
+            '    7. grace@example.com    (Grace Okafor)\n'
+            '    8. henry@example.com    (Henry Tanaka)\n'
+            '    9. iris@example.com     (Iris Novak)\n'
+            '   10. amr@example.com      (Amr Nader)\n'
         ))

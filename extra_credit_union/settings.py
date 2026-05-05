@@ -50,7 +50,28 @@ INSTALLED_APPS = [
     'compliance.apps.ComplianceConfig',
     'analytics.apps.AnalyticsConfig',
     'notifications.apps.NotificationsConfig',
+    'payment_cards.apps.PaymentCardsConfig',
+    'chatbot.apps.ChatbotConfig',
 ]
+
+# ── Local LLM (Ollama) ──
+# Powers the AI assistant. If the daemon isn't running the chatbot
+# falls back to its in-browser heuristic matcher. To install:
+#   1. Download from https://ollama.com/
+#   2. Pull the model: ollama pull llama3.1:8b
+#   3. Run the daemon (it auto-starts on Mac/Windows; `ollama serve`
+#      on Linux). It listens on localhost:11434 by default.
+OLLAMA_URL = os.environ.get('OLLAMA_URL', 'http://localhost:11434')
+OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'llama3.1:8b')
+# Cold-start tolerance: the FIRST request after a server restart has to
+# load the 4.7 GB model from disk into RAM, which on a laptop CPU can
+# take 60-90 seconds. Subsequent requests are 2-5 s once the model is
+# warm. Default to 120 s to absorb the cold start without giving up.
+OLLAMA_TIMEOUT_SECONDS = int(os.environ.get('OLLAMA_TIMEOUT_SECONDS', '120'))
+# Set to True to pre-warm the model on Django startup (fires a tiny
+# request to Ollama once the AppConfig is ready). Trades ~5 s of boot
+# time for a snappy first chat reply.
+OLLAMA_PREWARM = os.environ.get('OLLAMA_PREWARM', '1') == '1'
 
 MIDDLEWARE = [
     # Run FIRST so every downstream layer (logging, audit, error handler)
@@ -188,7 +209,13 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_THROTTLE_RATES': {
         'anon': '30/minute',
-        'user': '120/minute',
+        # 120/min was too tight for the live-updating SPA — Network
+        # Directory alone polls 3 endpoints (recent-events at 1 Hz,
+        # network-events at 0.5 Hz, banks at 0.25 Hz) and any focus/
+        # refresh tipped the user over the cap, blanking the page.
+        # 600/min (10 req/s sustained) leaves comfortable headroom
+        # for legitimate use while still rate-limiting an attacker.
+        'user': '600/minute',
         'login': '5/minute',
         'transfer': '20/minute',
         'register': '3/minute',
@@ -263,6 +290,23 @@ CORS_ALLOWED_ORIGINS = os.environ.get(
 
 CORS_ALLOW_CREDENTIALS = True
 
+# Custom request headers our SPA sends that aren't in
+# django-cors-headers' default allow-list. Without this the browser
+# CORS preflight blocks the actual request and the dev tools log
+# something like "Request header field idempotency-key is not allowed
+# by Access-Control-Allow-Headers in preflight response", which the
+# axios catch surfaces as a generic network error (no err.response,
+# so the page shows "Transfer failed. Please try again." with no
+# clue about the real cause).
+#
+# `default_headers` is the django-cors-headers built-in list (accept,
+# authorization, content-type, etc.) — we extend it rather than
+# replace so we don't accidentally lock out anything standard.
+from corsheaders.defaults import default_headers as _default_cors_headers
+CORS_ALLOW_HEADERS = list(_default_cors_headers) + [
+    'idempotency-key',  # /transactions/transfer/ retry safety
+]
+
 # ──────────────────────────────────────────────
 # Cache (Redis) — used for idempotency keys and any future short-lived
 # per-request state. We use db 1 so Celery's broker on db 0 stays clean.
@@ -327,6 +371,42 @@ NOTIFICATION_EMAIL_SYNC = os.environ.get(
 
 FRAUD_FLAG_THRESHOLD = int(os.environ.get('FRAUD_FLAG_THRESHOLD', '50'))
 FRAUD_ML_MODEL_PATH = BASE_DIR / 'fraud' / 'ml_models' / 'isolation_forest.joblib'
+
+# ──────────────────────────────────────────────
+# Payment-card network integration (BU lab)
+# ──────────────────────────────────────────────
+# This bank holds a fixed budget on an external payment-card network.
+# Cards are programmed via a separate USB NFC terminal app (see the
+# bu_banking_terminal repo). We only need the bank_id + api_key here;
+# the network is the system of record for all card balances.
+PAYMENT_NETWORK_URL = os.environ.get(
+    'PAYMENT_NETWORK_URL',
+    'https://paymentsystem-cards-cf.pages.dev',
+)
+PAYMENT_BANK_ID = os.environ.get(
+    'PAYMENT_BANK_ID',
+    '3583c89d-0c29-4e5e-9c5a-362b5d3fa498',  # Team 5 Bank App
+)
+# DO NOT commit a real key. The default below is the lab key issued for
+# Team 5 — treat it as low-sensitivity (it can only spend our £100 lab
+# budget). For a real deployment, set PAYMENT_API_KEY via env.
+PAYMENT_API_KEY = os.environ.get(
+    'PAYMENT_API_KEY',
+    'MTH8Jm4DQ137S3A3A9z0j90bPIIIbIRd',
+)
+
+# ── Local NFC terminal auto-start ──
+# When Django boots, ``payment_cards.apps.PaymentCardsConfig.ready()``
+# checks whether the NFC terminal daemon (sibling repo
+# ``bu_banking_terminal/local-terminal.py``) is already listening on
+# its port. If not, it spawns it as a detached subprocess so the user
+# never has to remember to start it in a separate window. Logs from
+# the spawned daemon are written to ``bu_banking_terminal/autostart.log``.
+NFC_TERMINAL_AUTOSTART = os.environ.get('NFC_TERMINAL_AUTOSTART', '1') == '1'
+NFC_TERMINAL_PORT = int(os.environ.get('NFC_TERMINAL_PORT', '47823'))
+# Override if the terminal repo lives somewhere other than alongside
+# the bu_banking project.
+NFC_TERMINAL_DIR = os.environ.get('NFC_TERMINAL_DIR') or None
 
 # ──────────────────────────────────────────────
 # Logging

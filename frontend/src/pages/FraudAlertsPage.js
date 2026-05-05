@@ -83,42 +83,76 @@ const FraudAlertsPage = () => {
                   <th>Transaction</th>
                   <th>Rule</th>
                   <th>Risk Score</th>
-                  <th>Assigned To</th>
                   <th>Created</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {alerts.map((alert) => (
-                  <tr key={alert.id}>
-                    <td>
-                      <StatusDot status={alert.status} />
-                      <span style={{ textTransform: 'capitalize' }}>{alert.status.replace('_', ' ')}</span>
-                    </td>
-                    <td style={{ fontFamily: 'monospace', fontSize: 12 }}>
-                      {alert.transaction_detail?.reference || '\u2014'}
-                    </td>
-                    <td>{alert.rule_name || 'Combined Score'}</td>
-                    <td><RiskBadge score={alert.score_contribution} /></td>
-                    <td style={{ color: 'var(--text-muted)' }}>
-                      {alert.assigned_to_email || 'Unassigned'}
-                    </td>
-                    <td style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap' }}>
-                      {new Date(alert.created_at).toLocaleDateString('en-GB', {
-                        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
-                      })}
-                    </td>
-                    <td>
-                      {alert.status !== 'resolved' && alert.status !== 'false_positive' && (
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setSelectedAlert(alert)}
-                        >
-                          Resolve
-                        </button>
-                      )}
-                    </td>
-                  </tr>
+                  <React.Fragment key={alert.id}>
+                    <tr>
+                      <td>
+                        <StatusDot status={alert.status} />
+                        <span style={{ textTransform: 'capitalize' }}>{alert.status.replace('_', ' ')}</span>
+                      </td>
+                      <td style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                        {alert.transaction_detail?.reference || '\u2014'}
+                      </td>
+                      <td>{alert.rule_name || 'Combined Score'}</td>
+                      <td><RiskBadge score={alert.score_contribution} /></td>
+                      <td style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap' }}>
+                        {new Date(alert.created_at).toLocaleDateString('en-GB', {
+                          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                        })}
+                      </td>
+                      <td>
+                        {alert.status !== 'resolved' && alert.status !== 'false_positive' && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setSelectedAlert(alert)}
+                          >
+                            Resolve
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {/* Per-alert explanation row \u2014 compliance gets to
+                        see WHY each score happened, not just the number.
+                        Renders as an indented sub-row beneath the alert. */}
+                    {alert.explanation && alert.explanation.length > 0 && (
+                      <tr>
+                        <td colSpan={6} style={{
+                          padding: '10px 14px 14px 38px',
+                          background: 'rgba(255,255,255,0.02)',
+                          borderBottom: '1px solid var(--glass-border)',
+                        }}>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>
+                            Why this scored
+                          </div>
+                          {alert.explanation.map((e, i) => (
+                            <div key={i} style={{
+                              fontSize: 13, color: 'var(--text-secondary)',
+                              marginBottom: 4, display: 'flex', gap: 8,
+                              alignItems: 'flex-start',
+                            }}>
+                              <span style={{
+                                color: 'var(--accent-orange)',
+                                fontFamily: 'var(--font-mono)',
+                                fontSize: 11, fontWeight: 600,
+                                whiteSpace: 'nowrap',
+                                paddingTop: 2,
+                              }}>
+                                +{e.contribution}
+                              </span>
+                              <span>
+                                <b>{e.factor}</b>: {e.detail}
+                              </span>
+                            </div>
+                          ))}
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>

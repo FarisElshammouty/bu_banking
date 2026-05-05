@@ -4,6 +4,8 @@ import { useAuth } from './context/AuthContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import Sidebar from './components/Sidebar';
 import CommandPalette from './components/CommandPalette';
+import Chatbot from './components/Chatbot';
+import OnboardingTour from './components/OnboardingTour';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
@@ -28,6 +30,16 @@ import NotificationsPage from './pages/NotificationsPage';
 import SecuritySettingsPage from './pages/SecuritySettingsPage';
 import ScheduledPaymentsPage from './pages/ScheduledPaymentsPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
+import AdminOTPOverviewPage from './pages/AdminOTPOverviewPage';
+import AdminUsersPage from './pages/AdminUsersPage';
+import AdminUserDetailPage from './pages/AdminUserDetailPage';
+import TellerDepositPage from './pages/TellerDepositPage';
+import PaymentCardsPage from './pages/PaymentCardsPage';
+import MyCardsPage from './pages/MyCardsPage';
+import CardDetailPage from './pages/CardDetailPage';
+import SubscriptionsPage from './pages/SubscriptionsPage';
+import PayPage from './pages/PayPage';
+import NetworkDirectoryPage from './pages/NetworkDirectoryPage';
 import './App.css';
 
 // Protected route wrapper
@@ -78,6 +90,8 @@ function App() {
         <>
           <Sidebar onOpenPalette={() => setPaletteOpen(true)} />
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          <Chatbot />
+          <OnboardingTour />
         </>
       )}
       <main
@@ -161,6 +175,76 @@ function App() {
           <Route path="/admin" element={
             <ProtectedRoute allowedRoles={['admin']}>
               <AdminDashboardPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Admin OTP override console — live 2FA codes + force-disable */}
+          <Route path="/admin/otp" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <AdminOTPOverviewPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Admin user management — list + per-user detail/actions */}
+          <Route path="/admin/users" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <AdminUsersPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Teller — over-the-counter cash deposit terminal.
+              Strictly teller-only by separation-of-duties policy:
+              admins have user-management powers and shouldn't also
+              handle cash (insider-threat hardening). */}
+          <Route path="/teller/deposit" element={
+            <ProtectedRoute allowedRoles={['teller']}>
+              <TellerDepositPage />
+            </ProtectedRoute>
+          } />
+          <Route path="/admin/users/:id" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <AdminUserDetailPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Payment-card network — admin only (manages bank-level
+              budget on the external NFC card lab) */}
+          <Route path="/payment-cards" element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <PaymentCardsPage />
+            </ProtectedRoute>
+          } />
+
+          {/* My Cards — customer-facing view of NFC cards issued to them */}
+          <Route path="/my-cards" element={
+            <ProtectedRoute>
+              <MyCardsPage />
+            </ProtectedRoute>
+          } />
+          <Route path="/my-cards/:cardId" element={
+            <ProtectedRoute>
+              <CardDetailPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Pay — cross-team payment from card */}
+          <Route path="/pay" element={
+            <ProtectedRoute>
+              <PayPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Network directory — all banks on the BU payment network (admin) */}
+          <Route path="/network" element={
+            <ProtectedRoute allowedRoles={['admin', 'compliance']}>
+              <NetworkDirectoryPage />
+            </ProtectedRoute>
+          } />
+
+          {/* Subscriptions — auto-detected recurring charges (customer) */}
+          <Route path="/subscriptions" element={
+            <ProtectedRoute>
+              <SubscriptionsPage />
             </ProtectedRoute>
           } />
 

@@ -114,12 +114,28 @@ class SavingsGoalDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 @extend_schema(tags=['Analytics'])
 class ContributeSavingsGoalView(APIView):
-    """Contribute an amount to a savings goal."""
+    """Contribute an amount to a savings goal.
+
+    Real money move: debits the chosen source account, increments the
+    goal's current_amount, and books a TRANSFER transaction so the
+    contribution shows up in the customer's transaction history. All
+    three writes are atomic with row-level locking on the source
+    account so concurrent contributions can't double-debit.
+
+    Body: ``{amount, source_account_id?}``. If ``source_account_id``
+    is omitted, the goal's ``linked_account`` is used. If neither is
+    available, the request is rejected.
+    """
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk):
+        from django.db import transaction as db_transaction
+        from banking.models import BankAccount, Transaction
+
         try:
-            goal = SavingsGoal.objects.get(pk=pk, user=request.user)
+            goal = SavingsGoal.objects.select_related('linked_account').get(
+                pk=pk, user=request.user,
+            )
         except SavingsGoal.DoesNotExist:
             return Response(
                 {'detail': 'Savings goal not found.'},
@@ -135,11 +151,82 @@ class ContributeSavingsGoalView(APIView):
         if amount <= 0:
             raise ValidationError({'amount': 'Amount must be greater than zero.'})
 
-        was_complete = goal.is_complete
-        goal.current_amount = goal.current_amount + amount
-        if goal.current_amount >= goal.target_amount:
-            goal.status = SavingsGoal.GoalStatus.COMPLETED
-        goal.save(update_fields=['current_amount', 'status', 'updated_at'])
+        # Resolve the source account — explicit beats goal's link.
+        source_id = request.data.get('source_account_id') or (
+            str(goal.linked_account_id) if goal.linked_account_id else None
+        )
+        if not source_id:
+            raise ValidationError({
+                'source_account_id': (
+                    'Pick an account to fund this contribution from, or '
+                    'link one to the goal.'
+                ),
+            })
+
+        with db_transaction.atomic():
+            try:
+                source = (
+                    BankAccount.objects
+                    .select_for_update()
+                    .get(pk=source_id, owner=request.user)
+                )
+            except BankAccount.DoesNotExist:
+                raise ValidationError({
+                    'source_account_id': "Account not found or you don't own it.",
+                })
+
+            if not source.is_active:
+                raise ValidationError({
+                    'source_account_id': 'That account is not active.',
+                })
+            if source.balance < amount:
+                raise ValidationError({
+                    'amount': (
+                        f'Insufficient funds — that account only has '
+                        f'£{source.balance} available.'
+                    ),
+                })
+
+            source.balance = source.balance - amount
+            source.save(update_fields=['balance', 'updated_at'])
+
+            was_complete = goal.is_complete
+            goal.current_amount = goal.current_amount + amount
+            if goal.current_amount >= goal.target_amount:
+                goal.status = SavingsGoal.GoalStatus.COMPLETED
+            goal.save(update_fields=['current_amount', 'status', 'updated_at'])
+
+            # Book the contribution as a transfer so it appears in
+            # the customer's transaction history alongside their other
+            # money movements. receiver_account is None because the
+            # money lives in the goal's counter, not in another bank
+            # account on our books.
+            Transaction.objects.create(
+                transaction_type=Transaction.TransactionType.TRANSFER,
+                sender_account=source,
+                receiver_account=None,
+                amount=amount,
+                currency='GBP',
+                status=Transaction.TransactionStatus.COMPLETED,
+                description=f'Saved to: {goal.name}',
+                initiated_by=request.user,
+            )
+
+        # Run budget-alert thresholds — a contribution debits the
+        # source account so it counts as outflow against the user's
+        # monthly budgets, the same as transfers and card payments.
+        # Outside the atomic block: if this fails we don't want to
+        # roll back the contribution itself, just log the telemetry
+        # blip. The check is also idempotent (it dedupes notifications
+        # by budget_id + month) so a retry would be safe.
+        try:
+            from .services import check_budget_alerts
+            check_budget_alerts(request.user)
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception(
+                'Budget-alert check failed for goal contribution',
+            )
 
         # Fire notification for milestones (25/50/75/100%)
         from notifications.models import Notification, notify
@@ -260,4 +347,99 @@ class FinancialWellnessView(APIView):
                 'completed_goals': goals.filter(status=SavingsGoal.GoalStatus.COMPLETED).count(),
             },
             'category_breakdown': category_breakdown,
+        })
+
+
+class SmartInsightsView(APIView):
+    """GET /api/v1/analytics/insights/
+
+    Personal spending insights computed on the fly: month-end forecast,
+    transactions anomalous to THIS customer's normal pattern, and
+    suggested budget caps per category. Powers the Dashboard "Smart
+    Insights" widget.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from .services import smart_insights
+        return Response(smart_insights(request.user))
+
+
+class SubscriptionsView(APIView):
+    """GET /api/v1/analytics/subscriptions/
+
+    Detected recurring charges (Netflix-style monthly subscriptions).
+    Includes a ``dormant`` flag for charges that haven't landed in 60+
+    days so the user can spot zombie subscriptions.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from .services import detect_subscriptions
+        subs = detect_subscriptions(request.user)
+        return Response({
+            'count': len(subs),
+            'monthly_total': str(
+                sum((Decimal(s['monthly_cost']) for s in subs), Decimal('0'))
+            ),
+            'annual_total': str(
+                sum((Decimal(s['annual_cost']) for s in subs), Decimal('0'))
+            ),
+            'dormant_count': sum(1 for s in subs if s['dormant']),
+            'subscriptions': subs,
+        })
+
+
+class SpendingComparisonView(APIView):
+    """GET /api/v1/analytics/comparison/?period=month
+
+    Compares the current period (month or week) against the prior one
+    and returns deltas + per-category breakdown. Powers the dashboard
+    "this month vs last month" overlay.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from datetime import timedelta
+        from django.utils import timezone
+        from banking.models import Transaction
+
+        period = request.query_params.get('period', 'month')
+        days = 7 if period == 'week' else 30
+        today = timezone.now().date()
+        cur_start = today - timedelta(days=days)
+        prev_start = cur_start - timedelta(days=days)
+
+        def total(start, end):
+            return Transaction.objects.filter(
+                sender_account__owner=request.user,
+                status=Transaction.TransactionStatus.COMPLETED,
+                created_at__date__gte=start,
+                created_at__date__lt=end,
+            ).exclude(
+                receiver_account__owner=request.user,
+            ).aggregate(s=Sum('amount'))['s'] or Decimal('0')
+
+        cur_total = total(cur_start, today)
+        prev_total = total(prev_start, cur_start)
+        delta = cur_total - prev_total
+        delta_pct = (
+            float((delta / prev_total) * 100) if prev_total > 0 else None
+        )
+
+        return Response({
+            'period': period,
+            'current': {
+                'start': cur_start.isoformat(),
+                'end': today.isoformat(),
+                'total': str(cur_total),
+            },
+            'previous': {
+                'start': prev_start.isoformat(),
+                'end': cur_start.isoformat(),
+                'total': str(prev_total),
+            },
+            'delta': str(delta),
+            'delta_pct': delta_pct,
+            'direction': 'up' if delta > 0 else 'down' if delta < 0 else 'flat',
         })

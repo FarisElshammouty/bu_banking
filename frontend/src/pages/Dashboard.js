@@ -12,6 +12,8 @@ import useMouseSpotlight from '../hooks/useMouseSpotlight';
 import useTilt from '../hooks/useTilt';
 import { SkeletonDashboard } from '../components/LoadingSkeleton';
 import Sparkline from '../components/Sparkline';
+import SmartInsights from '../components/SmartInsights';
+import StaffDashboard from './StaffDashboard';
 import { formatGBP, moneyToPence } from '../utils/money';
 
 // Pick an icon per transaction type so the live-activity rail can
@@ -44,6 +46,13 @@ function buildTrend(finalValue) {
 
 const Dashboard = () => {
   const { user, role } = useAuth();
+  // Staff get a completely different page (StaffDashboard — bank-ops
+  // control center) instead of the personal-banking layout. We check
+  // the role AFTER hooks have run so we don't violate React's rules
+  // of hooks. The dispatcher render at the end of this component
+  // returns <StaffDashboard /> for staff and the customer JSX for
+  // customers.
+  const isStaffUser = role && role !== 'customer';
   const [accounts, setAccounts] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -54,6 +63,12 @@ const Dashboard = () => {
   const tiltC = useTilt(5);
 
   useEffect(() => {
+    // Skip fetch entirely for staff — StaffDashboard does its own
+    // data load and the customer-page data here would never be used.
+    if (isStaffUser) {
+      setLoading(false);
+      return;
+    }
     const fetchData = async () => {
       try {
         const [accRes, txnRes] = await Promise.all([
@@ -69,14 +84,23 @@ const Dashboard = () => {
       }
     };
     fetchData();
-  }, []);
+  }, [isStaffUser]);
 
   // Sum balances in integer pence (BigInt) to avoid float drift, then
   // hand a single Number to the count-up animation.
+  // ``total_balance`` is bank reserve + live NFC card balance (when
+  // an account has a linked card). Falls back to ``balance`` for
+  // accounts without cards. ``card_balance`` and the reserve totals
+  // are rendered as a breakdown beneath the headline figure.
   const totalPence = accounts.reduce(
-    (sum, acc) => sum + moneyToPence(acc.balance || '0'), 0n,
+    (sum, acc) => sum + moneyToPence(acc.total_balance || acc.balance || '0'), 0n,
   );
   const totalBalance = Number(totalPence) / 100;
+  const cardPence = accounts.reduce(
+    (sum, acc) => sum + moneyToPence(acc.card_balance || '0'), 0n,
+  );
+  const totalCardBalance = Number(cardPence) / 100;
+  const reserveBalance = totalBalance - totalCardBalance;
 
   const animatedBalance = useCountUp(loading ? 0 : totalBalance, 1400, 2);
   const animatedTxnCount = useCountUp(loading ? 0 : transactions.length, 900, 0);
@@ -98,9 +122,18 @@ const Dashboard = () => {
     return 'Good evening';
   };
 
+  // Staff dispatch — render the operations dashboard for admin /
+  // teller / compliance. Done after all hooks have run so React's
+  // rules of hooks stay happy.
+  if (isStaffUser) {
+    return <StaffDashboard />;
+  }
+
   if (loading) return <SkeletonDashboard />;
 
   const firstName = user?.first_name || user?.fullName?.split(' ')[0] || 'there';
+  // (Staff get StaffDashboard via the dispatch above — code below this
+  // point is the pure customer-facing experience.)
 
   return (
     <div className="page-enter">
@@ -174,6 +207,38 @@ const Dashboard = () => {
             </span>
             <span>Across {accounts.length} account{accounts.length !== 1 ? 's' : ''}</span>
           </div>
+
+          {/* Bank + card breakdown — only render if the customer
+              actually has a card linked (otherwise the line is just
+              repeating the headline figure and adds noise). */}
+          {totalCardBalance > 0 && (
+            <div style={{
+              marginTop: 14,
+              padding: '12px 14px',
+              borderRadius: 10,
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid var(--glass-border)',
+              display: 'flex',
+              gap: 18,
+              flexWrap: 'wrap',
+              fontSize: 13,
+            }}>
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>In bank:</span>{' '}
+                <b className="num" style={{ color: 'var(--accent-cyan)' }}>{formatGBP(reserveBalance)}</b>
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>+</span>
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>On card:</span>{' '}
+                <b className="num" style={{ color: 'var(--accent-purple)' }}>{formatGBP(totalCardBalance)}</b>
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>=</span>
+              <span>
+                <span style={{ color: 'var(--text-muted)' }}>Total:</span>{' '}
+                <b className="num">{formatGBP(totalBalance)}</b>
+              </span>
+            </div>
+          )}
 
           <div className="hero-chart">
             <Sparkline data={trend} aria-label="Balance trend over the last 14 periods" />
@@ -250,6 +315,13 @@ const Dashboard = () => {
           )}
         </div>
 
+        {/* Smart Insights — customer only (forecast + anomalies + budget recs) */}
+        {role === 'customer' && (
+          <div className="b-span-4">
+            <SmartInsights />
+          </div>
+        )}
+
         {/* Quick actions panel */}
         <div className="glass-card b-span-4" style={{ padding: 22, borderRadius: 'var(--radius-xl)' }}>
           <div className="live-rail-title" style={{ marginBottom: 14 }}>
@@ -257,17 +329,17 @@ const Dashboard = () => {
           </div>
           {role === 'customer' ? (
             <>
-              <Link to="/transfer" className="quick-action">
-                <Send size={16} style={{ color: 'var(--accent-cyan)' }} /> New Transfer
+              <Link to="/pay" className="quick-action">
+                <Send size={16} style={{ color: 'var(--accent-cyan)' }} /> Send Money (NFC card)
               </Link>
-              <Link to="/accounts" className="quick-action">
-                <CreditCard size={16} style={{ color: 'var(--accent-green)' }} /> Manage Accounts
+              <Link to="/my-cards" className="quick-action">
+                <CreditCard size={16} style={{ color: 'var(--accent-purple)' }} /> My Cards
+              </Link>
+              <Link to="/transfer" className="quick-action">
+                <Send size={16} style={{ color: 'var(--accent-pink)' }} /> Internal Transfer
               </Link>
               <Link to="/goals" className="quick-action">
-                <Sparkles size={16} style={{ color: 'var(--accent-purple)' }} /> Savings Goals
-              </Link>
-              <Link to="/wellness" className="quick-action">
-                <TrendingUp size={16} style={{ color: 'var(--accent-pink)' }} /> Financial Wellness
+                <Sparkles size={16} style={{ color: 'var(--accent-green)' }} /> Savings Goals
               </Link>
             </>
           ) : (
@@ -303,17 +375,33 @@ const Dashboard = () => {
           </div>
         ) : (
           <div className="dashboard-grid">
-            {accounts.map((acc) => (
-              <div key={acc.id} className="account-card">
-                <div className="account-type">{acc.account_type} Account</div>
-                <div className="account-balance num">
-                  {formatGBP(acc.balance)}
+            {accounts.map((acc) => {
+              const hasCard = acc.card_balance != null;
+              return (
+                <div key={acc.id} className="account-card">
+                  <div className="account-type">{acc.account_type} Account</div>
+                  <div className="account-balance num">
+                    {formatGBP(acc.total_balance || acc.balance)}
+                  </div>
+                  {hasCard && (
+                    <div style={{
+                      fontSize: 12,
+                      color: 'var(--text-muted)',
+                      marginTop: 6,
+                      display: 'flex',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}>
+                      <span>Bank: <span className="num" style={{ color: 'var(--text-secondary)' }}>{formatGBP(acc.balance)}</span></span>
+                      <span>Card ····{acc.linked_card_number?.slice(-4)}: <span className="num" style={{ color: 'var(--accent-purple)' }}>{formatGBP(acc.card_balance)}</span></span>
+                    </div>
+                  )}
+                  <div className="account-number" style={{ marginTop: hasCard ? 8 : undefined }}>
+                    {acc.sort_code} · {acc.account_number}
+                  </div>
                 </div>
-                <div className="account-number">
-                  {acc.sort_code} · {acc.account_number}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

@@ -213,7 +213,7 @@ const BudgetsPage = () => {
                 </select>
               </div>
               <div className="form-group">
-                <label>Monthly Limit (\u00A3)</label>
+                <label>Monthly Limit (£)</label>
                 <input
                   type="number"
                   step="0.01"

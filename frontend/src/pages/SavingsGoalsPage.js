@@ -38,6 +38,8 @@ const SavingsGoalsPage = () => {
   const [showModal, setShowModal] = useState(false);
   const [showContribute, setShowContribute] = useState(null);
   const [contributeAmount, setContributeAmount] = useState('');
+  const [contributeSource, setContributeSource] = useState('');
+  const [contributeError, setContributeError] = useState('');
   const [form, setForm] = useState({
     name: '',
     target_amount: '',
@@ -100,13 +102,26 @@ const SavingsGoalsPage = () => {
   const handleContribute = async (e) => {
     e.preventDefault();
     if (!contributeAmount) return;
+    setContributeError('');
     try {
-      await analyticsAPI.contributeGoal(showContribute, contributeAmount);
+      await analyticsAPI.contributeGoal(
+        showContribute,
+        contributeAmount,
+        contributeSource || null,
+      );
       setShowContribute(null);
       setContributeAmount('');
+      setContributeSource('');
       await load();
     } catch (err) {
-      setError('Failed to contribute to goal');
+      // Surface the backend's specific message ("Insufficient funds",
+      // "Pick an account...") instead of the old generic "Failed".
+      const data = err.response?.data;
+      const msg = data?.amount?.[0]
+        || data?.source_account_id?.[0]
+        || data?.detail
+        || 'Failed to contribute to goal';
+      setContributeError(msg);
     }
   };
 
@@ -198,7 +213,16 @@ const SavingsGoalsPage = () => {
                   <button
                     className="btn-secondary"
                     style={{ flex: 1 }}
-                    onClick={() => { setShowContribute(g.id); setContributeAmount(''); }}
+                    onClick={() => {
+                      setShowContribute(g.id);
+                      setContributeAmount('');
+                      // Seed the source picker with the goal's linked
+                      // account if it has one — most users will just
+                      // confirm and submit. Otherwise leave blank and
+                      // the dropdown shows "-- pick one --".
+                      setContributeSource(g.linked_account || '');
+                      setContributeError('');
+                    }}
                     disabled={isDone}
                   >
                     <PlusCircle size={14} /> Contribute
@@ -220,14 +244,40 @@ const SavingsGoalsPage = () => {
             <h2 style={{ marginBottom: 16 }}>Contribute to Goal</h2>
             <form onSubmit={handleContribute}>
               <div className="form-group">
-                <label>Amount (\u00A3)</label>
+                <label>From account</label>
+                <select
+                  value={contributeSource}
+                  onChange={(e) => setContributeSource(e.target.value)}
+                  required
+                >
+                  <option value="">— pick an account —</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {(a.account_type || '').toUpperCase()} ····{a.account_number.slice(-4)} ({formatMoney(a.balance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Amount (£)</label>
                 <input
                   type="number" step="0.01" min="0.01"
                   value={contributeAmount}
                   onChange={(e) => setContributeAmount(e.target.value)}
                   required autoFocus
                 />
+                <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)', marginTop: 6 }}>
+                  This amount will be debited from the chosen account and
+                  credited to the goal.
+                </div>
               </div>
+
+              {contributeError && (
+                <div className="alert alert-danger" style={{ marginBottom: 14, fontSize: 13 }}>
+                  {contributeError}
+                </div>
+              )}
+
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 <button type="button" className="btn-secondary" onClick={() => setShowContribute(null)}>
                   Cancel
@@ -256,7 +306,7 @@ const SavingsGoalsPage = () => {
                 />
               </div>
               <div className="form-group">
-                <label>Target Amount (\u00A3)</label>
+                <label>Target Amount (£)</label>
                 <input
                   type="number" step="0.01" min="0.01"
                   value={form.target_amount}
@@ -279,9 +329,9 @@ const SavingsGoalsPage = () => {
                   onChange={(e) => setForm({ ...form, linked_account: e.target.value })}
                 >
                   <option value="">-- None --</option>
-                  {accounts.filter(a => a.account_type === 'savings').map((a) => (
+                  {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      SAVINGS ****{a.account_number.slice(-4)} ({formatMoney(a.balance)})
+                      {(a.account_type || '').toUpperCase()} ····{a.account_number.slice(-4)} ({formatMoney(a.balance)})
                     </option>
                   ))}
                 </select>

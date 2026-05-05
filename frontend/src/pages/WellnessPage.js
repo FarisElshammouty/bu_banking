@@ -110,13 +110,29 @@ const WellnessPage = () => {
                 <Tooltip
                   contentStyle={{
                     background: 'rgba(15,15,35,0.95)',
-                    border: '1px solid rgba(255,255,255,0.1)',
+                    border: '1px solid rgba(0, 212, 255, 0.25)',
                     borderRadius: 8,
-                    color: '#e2e8f0',
+                    boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
+                    padding: '8px 12px',
                   }}
+                  // contentStyle.color only sets the wrapper colour;
+                  // Recharts uses separate styles for the item rows
+                  // and the label above them. Without these explicit
+                  // overrides each row falls back to a near-black
+                  // default that's invisible on our dark surface.
+                  itemStyle={{ color: '#e2e8f0', fontSize: 13 }}
+                  labelStyle={{ color: 'var(--accent-cyan)', fontWeight: 600, marginBottom: 4 }}
                   formatter={(v) => formatMoney(v)}
                 />
-                <Legend wrapperStyle={{ fontSize: 12, color: '#e2e8f0' }} />
+                <Legend
+                  wrapperStyle={{ fontSize: 12 }}
+                  // Same story for legend items — wrap each one in a
+                  // span with explicit colour so it isn't legible by
+                  // accident only on certain backgrounds.
+                  formatter={(value) => (
+                    <span style={{ color: '#e2e8f0' }}>{value}</span>
+                  )}
+                />
               </PieChart>
             </ResponsiveContainer>
           )}

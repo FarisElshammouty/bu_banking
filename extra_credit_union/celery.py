@@ -15,4 +15,11 @@ app.conf.beat_schedule = {
         # Every day at 01:30 UTC — early enough to catch early-morning users
         'schedule': crontab(hour=1, minute=30),
     },
+    'sync-payment-card-charges': {
+        'task': 'payment_cards.sync_charges',
+        # Every minute — the operation is cheap (single GET + dedup check)
+        # and customers expect their tap-to-pay activity to show up
+        # almost immediately in their feed.
+        'schedule': 60.0,
+    },
 }

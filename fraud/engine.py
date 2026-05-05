@@ -22,6 +22,10 @@ class FraudResult:
     should_block: bool = False      # a blocking rule triggered
     triggered_rules: list = field(default_factory=list)  # [(FraudRule, points), ...]
     ml_score: int = 0               # 0-50 from ML model
+    # Per-factor explanation: list of dicts ready to surface in the UI.
+    # Each entry: {factor, contribution, detail}. Built up as the
+    # engine runs each rule + the ML model.
+    explanation: list = field(default_factory=list)
 
 
 def score_transaction(context: dict) -> FraudResult:
@@ -65,6 +69,13 @@ def score_transaction(context: dict) -> FraudResult:
             if triggered:
                 rule_points_total += points
                 result.triggered_rules.append((fraud_rule, points))
+                # Plain-English explanation built per rule. Compliance
+                # team gets to see WHY each contribution exists.
+                result.explanation.append({
+                    'factor': fraud_rule.name,
+                    'contribution': points,
+                    'detail': _explain_rule(fraud_rule.name, context),
+                })
                 if fraud_rule.is_blocking:
                     result.should_block = True
 
@@ -75,6 +86,15 @@ def score_transaction(context: dict) -> FraudResult:
 
             if ml_score > 0:
                 result.triggered_rules.append((fraud_rule, ml_score))
+                # ML explanation: describe each feature relative to the
+                # population baseline. The IsolationForest itself is
+                # opaque, but the input features ARE inspectable, so
+                # we surface those rather than hand-wave "model said so".
+                result.explanation.append({
+                    'factor': 'ML anomaly score',
+                    'contribution': ml_score,
+                    'detail': _explain_ml(context),
+                })
 
             # Check if ML model should block
             blocking_threshold = fraud_rule.parameters.get('blocking_threshold', 40)
@@ -95,3 +115,57 @@ def score_transaction(context: dict) -> FraudResult:
     )
 
     return result
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Explanation generators
+# ──────────────────────────────────────────────────────────────────────
+
+
+def _explain_rule(rule_name: str, context: dict) -> str:
+    """Plain-English description of why a named rule contributed."""
+    amount = context.get('amount')
+    hour = context.get('hour_of_day')
+    name = (rule_name or '').lower()
+    if 'amount' in name:
+        return f'Transaction amount £{amount} crossed the high-amount threshold.'
+    if 'beneficiary' in name or 'new' in name:
+        return 'First-time recipient — no prior payment history with this beneficiary.'
+    if 'velocity' in name:
+        return 'Multiple transfers in a short window — unusually high recent activity.'
+    if 'hour' in name or 'odd' in name:
+        return f'Transaction at {hour:02d}:00 — outside typical business hours.'
+    if 'round' in name:
+        return f'Round-number amount £{amount} — common in test/fraud patterns.'
+    if 'balance' in name:
+        return 'Transaction would drain the sender account close to zero.'
+    return f'Rule "{rule_name}" matched the transaction context.'
+
+
+def _explain_ml(context: dict) -> str:
+    """Describe the input features relative to typical values.
+
+    The IsolationForest is opaque, but its inputs aren't. Calling out
+    the unusual features gives compliance a defensible answer to "why
+    did the model flag this?" without breaking the model open.
+    """
+    parts = []
+    amount = float(context.get('amount') or 0)
+    hour = context.get('hour_of_day', 12)
+    if amount > 1000:
+        parts.append(f'amount £{amount:.2f} is large')
+    if hour < 6 or hour >= 22:
+        parts.append(f'hour {hour:02d}:00 is off-hours')
+    sender = context.get('sender_account')
+    receiver = context.get('receiver_account')
+    if sender and receiver:
+        from banking.models import Transaction
+        prior = Transaction.objects.filter(
+            sender_account=sender, receiver_account=receiver,
+            status='completed',
+        ).exists()
+        if not prior:
+            parts.append('first-time recipient')
+    if not parts:
+        return 'Model identified statistical anomalies in the feature vector.'
+    return 'Anomalous features: ' + ', '.join(parts) + '.'

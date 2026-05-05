@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck, X, AlertTriangle, Info, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { notificationAPI } from '../services/api';
@@ -32,6 +33,10 @@ const NotificationBell = () => {
   const [notifications, setNotifications] = useState([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Two separate refs because the dropdown lives in a portal at the
+  // document body, while the trigger button stays inside the sidebar.
+  // Click-outside detection has to consider both.
+  const triggerRef = useRef(null);
   const dropdownRef = useRef(null);
   const navigate = useNavigate();
 
@@ -69,7 +74,9 @@ const NotificationBell = () => {
 
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+      const inDropdown = dropdownRef.current && dropdownRef.current.contains(e.target);
+      const inTrigger = triggerRef.current && triggerRef.current.contains(e.target);
+      if (!inDropdown && !inTrigger) {
         setOpen(false);
       }
     };
@@ -115,12 +122,13 @@ const NotificationBell = () => {
   };
 
   return (
-    <div className="notif-wrapper" ref={dropdownRef}>
+    <div className="notif-wrapper" ref={triggerRef}>
       <button
         type="button"
         className="notif-trigger"
         aria-label="Notifications"
         onClick={() => setOpen((o) => !o)}
+        data-tour="notification-bell"
       >
         <Bell size={18} />
         {unreadCount > 0 && (
@@ -130,8 +138,11 @@ const NotificationBell = () => {
         )}
       </button>
 
-      {open && (
-        <div className="notif-dropdown">
+      {/* The dropdown is rendered into a portal so it escapes the
+          sidebar's overflow/contain containment. Without this it gets
+          clipped to the 248px sidebar width and is invisible. */}
+      {open && createPortal(
+        <div className="notif-dropdown" ref={dropdownRef}>
           <div className="notif-dropdown-header">
             <span className="notif-dropdown-title">Notifications</span>
             {unreadCount > 0 && (
@@ -182,7 +193,8 @@ const NotificationBell = () => {
               View all notifications
             </button>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

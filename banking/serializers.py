@@ -10,20 +10,60 @@ from .models import BankAccount, Transaction, Beneficiary, Business, ScheduledPa
 
 
 class BankAccountSerializer(serializers.ModelSerializer):
-    """Read serializer for bank accounts."""
+    """Read serializer for bank accounts.
+
+    ``balance`` is the in-bank reserve only (what's deposited but not
+    loaded onto a card). ``card_balance`` is the cached live balance of
+    any NFC card linked to this account, fetched periodically by the
+    payment-cards sync task. ``total_balance`` is the sum — what most
+    UI surfaces should show as "the customer's spendable money."
+    """
+    # Expose ``owner`` as the user's UUID so admin-side flows can match
+    # accounts to their cardholder when joining client-side (e.g. the
+    # "Link card to customer" modal filters accounts by selected user).
+    owner = serializers.PrimaryKeyRelatedField(read_only=True)
     owner_name = serializers.CharField(source='owner.get_full_name', read_only=True)
+    card_balance = serializers.SerializerMethodField()
+    total_balance = serializers.SerializerMethodField()
+    linked_card_number = serializers.SerializerMethodField()
 
     class Meta:
         model = BankAccount
         fields = [
             'id', 'account_number', 'sort_code', 'account_type',
-            'balance', 'currency', 'round_up_enabled', 'round_up_pot',
-            'status', 'owner_name', 'created_at',
+            'balance', 'card_balance', 'total_balance', 'linked_card_number',
+            'currency', 'round_up_enabled', 'round_up_pot',
+            'status', 'owner', 'owner_name', 'created_at',
         ]
         read_only_fields = [
             'id', 'account_number', 'sort_code', 'balance',
-            'currency', 'round_up_pot', 'status', 'owner_name', 'created_at',
+            'card_balance', 'total_balance', 'linked_card_number',
+            'currency', 'round_up_pot', 'status',
+            'owner', 'owner_name', 'created_at',
         ]
+
+    @staticmethod
+    def _active_card(account):
+        """Return the active PaymentCard linked to this account, if any."""
+        cards = list(account.payment_cards.filter(status='active').only(
+            'card_number', 'network_balance',
+        )[:1])
+        return cards[0] if cards else None
+
+    def get_card_balance(self, account):
+        card = self._active_card(account)
+        if card is None or card.network_balance is None:
+            return None
+        return str(card.network_balance)
+
+    def get_total_balance(self, account):
+        card = self._active_card(account)
+        on_card = card.network_balance if (card and card.network_balance is not None) else Decimal('0')
+        return str(account.balance + on_card)
+
+    def get_linked_card_number(self, account):
+        card = self._active_card(account)
+        return card.card_number if card else None
 
 
 class BankAccountCreateSerializer(serializers.ModelSerializer):
@@ -89,12 +129,22 @@ def lock_accounts_for_transfer(account_a, account_b):
 
 
 class TransferSerializer(serializers.Serializer):
-    """Validates and processes a fund transfer between accounts."""
+    """Validates and processes a fund transfer between accounts.
+
+    Risk-based step-up auth: large transfers (>£500) and any transfer
+    to a new beneficiary >£100 require a fresh OTP from the user's
+    authenticator app. Mirrors how real retail banks ask for a code
+    only when the action warrants it instead of on every transfer.
+    """
     sender_account_id = serializers.UUIDField()
     receiver_account_number = serializers.CharField(max_length=8)
     receiver_sort_code = serializers.CharField(max_length=8)
     amount = serializers.DecimalField(max_digits=12, decimal_places=2)
     description = serializers.CharField(max_length=255, required=False, default='')
+    # Optional — only populated when step-up has been triggered. Sent
+    # back as part of the second-attempt request after the user enters
+    # the 6-digit OTP.
+    otp = serializers.CharField(required=False, allow_blank=True, default='')
 
     def validate_amount(self, value):
         if value <= Decimal('0'):
@@ -149,6 +199,67 @@ class TransferSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 'Cannot transfer to the same account.'
             )
+
+        # ── Risk-based step-up authentication ──
+        # Real banks don't ask for 2FA on every transfer — only when
+        # the action's risk justifies the friction. Two triggers:
+        #   1. Amount > £500
+        #   2. Amount > £100 AND recipient is new (no prior completed
+        #      transfer between these two accounts)
+        # Skip entirely for staff-initiated transfers (tellers acting
+        # on behalf) and for users who haven't enabled 2FA at all (we
+        # can't enforce what they don't have).
+        otp = (attrs.get('otp') or '').strip()
+        is_self_transfer = receiver.owner_id == sender.owner_id
+        skip_step_up = (
+            user.is_staff_role
+            or not getattr(user, 'totp_enabled', False)
+            or is_self_transfer
+        )
+        if not skip_step_up:
+            amount = attrs['amount']
+            high_amount = amount > Decimal('500')
+            new_beneficiary = not Transaction.objects.filter(
+                sender_account=sender,
+                receiver_account=receiver,
+                status=Transaction.TransactionStatus.COMPLETED,
+            ).exists()
+            new_and_meaningful = new_beneficiary and amount > Decimal('100')
+            if (high_amount or new_and_meaningful) and not otp:
+                # Build a clear reason so the frontend can render the
+                # step-up prompt with context: "we need a code because
+                # this is a £700 transfer to a new beneficiary".
+                reasons = []
+                if high_amount:
+                    reasons.append(f'amount £{amount} exceeds £500')
+                if new_and_meaningful:
+                    reasons.append('first-time recipient over £100')
+                raise serializers.ValidationError({
+                    'otp': 'Two-factor authentication required for this transfer.',
+                    'step_up_required': True,
+                    'reason': '; '.join(reasons),
+                })
+            if (high_amount or new_and_meaningful) and otp:
+                # Verify the supplied OTP. We accept either a current
+                # TOTP code or a single-use backup code (consumed on
+                # use, same pattern as login OTP).
+                import pyotp
+                code = otp.strip()
+                valid = False
+                if len(code) == 6 and code.isdigit() and user.totp_secret:
+                    valid = pyotp.TOTP(user.totp_secret).verify(code, valid_window=1)
+                if not valid:
+                    codes = list(getattr(user, 'backup_codes', []) or [])
+                    if code.upper() in codes:
+                        codes.remove(code.upper())
+                        user.backup_codes = codes
+                        user.save(update_fields=['backup_codes'])
+                        valid = True
+                if not valid:
+                    raise serializers.ValidationError({
+                        'otp': 'Invalid two-factor code.',
+                        'step_up_required': True,
+                    })
 
         attrs['sender'] = sender
         attrs['receiver'] = receiver
@@ -280,13 +391,25 @@ class TransferSerializer(serializers.Serializer):
                     risk_score=fraud_result.risk_score,
                 )
 
-        # Create fraud alerts for each triggered rule
+        # Create fraud alerts for each triggered rule. Each alert
+        # carries the matching slice of the explanation payload so the
+        # compliance UI can render "why this fired" without recomputing.
         if fraud_result.triggered_rules:
+            explanations_by_factor = {
+                e['factor']: e for e in (fraud_result.explanation or [])
+            }
             for fraud_rule, points in fraud_result.triggered_rules:
+                # Match on rule name; fall back to a single-entry list
+                # if we can't find an explicit explanation (defensive).
+                exp_entry = explanations_by_factor.get(
+                    fraud_rule.name,
+                    explanations_by_factor.get('ML anomaly score'),
+                )
                 FraudAlert.objects.create(
                     transaction=txn,
                     rule=fraud_rule,
                     score_contribution=points,
+                    explanation=fraud_result.explanation if not exp_entry else [exp_entry],
                 )
 
             # Log fraud flag in audit trail

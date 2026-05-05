@@ -18,7 +18,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 
-from accounts.permissions import IsStaffRole, IsOwnerOrStaff, IsBankAdmin
+from accounts.permissions import IsStaffRole, IsTeller, IsOwnerOrStaff, IsBankAdmin
 from accounts.throttles import TransferRateThrottle
 from .idempotency import idempotent_view
 from .models import BankAccount, Transaction, Beneficiary, Business, ScheduledPayment, CsvExport
@@ -72,7 +72,12 @@ class BankAccountListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         user = self.request.user
         if user.is_staff_role:
-            return BankAccount.objects.all()
+            # Staff see every CUSTOMER's accounts. Staff-owned accounts
+            # (rare — usually only created by a stale signal or a manual
+            # test row) are filtered out so the "All Customer Accounts"
+            # admin browser doesn't list employee-owned bookkeeping
+            # accounts alongside actual customers.
+            return BankAccount.objects.filter(owner__role='customer')
         return BankAccount.objects.filter(owner=user)
 
 
@@ -280,8 +285,16 @@ class TransferView(APIView):
     ),
 )
 class DepositView(APIView):
-    """Process a deposit into an account. Teller/Admin only."""
-    permission_classes = [permissions.IsAuthenticated, IsStaffRole]
+    """Process a deposit into an account. **Teller only.**
+
+    Separation of duties: admins create / disable users and reset
+    passwords, so we don't also let them handle cash. Same person
+    holding both powers is a classic insider-threat vector. Admins
+    who genuinely need to record a deposit during recovery should
+    re-elevate via a dedicated workflow; for normal operations,
+    deposits are a teller-exclusive task.
+    """
+    permission_classes = [permissions.IsAuthenticated, IsTeller]
 
     def post(self, request):
         serializer = DepositSerializer(data=request.data, context={'request': request})
@@ -446,25 +459,61 @@ class SpendingTrendsView(APIView):
 
 @extend_schema(tags=['Reports'])
 class Top10SpendersView(APIView):
-    """Get the top 10 accounts by total spending. Admin only."""
+    """Top 10 customers by total spending across all their accounts.
+
+    Aggregates at the **user** level (a customer with two accounts is
+    one row, not two). Always returns 10 rows when there are 10
+    customers — pads with zero-spend customers at the bottom so the
+    "Top 10" name matches reality.
+
+    Admin only.
+    """
     permission_classes = [permissions.IsAuthenticated, IsBankAdmin]
 
     def get(self, request):
-        top_spenders = (
-            BankAccount.objects
-            .filter(sent_transactions__status='completed')
-            .annotate(total_spent=Sum('sent_transactions__amount'))
-            .order_by('-total_spent')[:10]
+        from decimal import Decimal
+        from django.contrib.auth import get_user_model
+        from django.db.models import Sum, Q
+        from django.db.models.functions import Coalesce
+        User = get_user_model()
+
+        # Single query: for every customer, sum amount across all their
+        # sent transactions where status=completed. Coalesce(NULL → 0)
+        # so users with no spending appear with 0 rather than being
+        # silently dropped.
+        spenders = (
+            User.objects
+            .filter(role='customer')
+            .annotate(
+                total_spent=Coalesce(
+                    Sum(
+                        'bank_accounts__sent_transactions__amount',
+                        filter=Q(bank_accounts__sent_transactions__status='completed'),
+                    ),
+                    Decimal('0'),
+                ),
+            )
+            .order_by('-total_spent', 'last_name', 'first_name')[:10]
         )
 
         return Response([
             {
-                'account_id': str(acc.id),
-                'account_number': acc.account_number,
-                'owner_name': acc.owner.get_full_name(),
-                'total_spent': str(acc.total_spent),
+                # account_id retained for backwards-compat with the
+                # frontend's `key` prop, but it now identifies the user
+                # (one row per customer).
+                'account_id': str(u.id),
+                # No single account number now — show "across N accounts"
+                # so customers with multiple accounts read correctly.
+                'account_number': (
+                    f'{u.bank_accounts.count()} acct{"s" if u.bank_accounts.count() != 1 else ""}'
+                ),
+                'owner_name': u.get_full_name() or u.email,
+                # Quantize so the wire format is always ".XX" — fixes
+                # frontend rendering bugs caused by Sum() returning
+                # excess precision like "1395.80000000000".
+                'total_spent': str(Decimal(u.total_spent).quantize(Decimal('0.01'))),
             }
-            for acc in top_spenders
+            for u in spenders
         ])
 
 

@@ -419,12 +419,38 @@ class AdminUserListView(generics.ListAPIView):
 
 
 @extend_schema(tags=['Users'])
-class AdminUserDetailView(generics.RetrieveUpdateAPIView):
-    """View or update any user. Admin only."""
+class AdminUserDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """View, update, or permanently delete any user. Admin only.
+
+    DELETE cascades to bank accounts, transactions, notifications,
+    audit log entries owned by the user, etc. — be sure that's what
+    the admin actually wants. The page UI offers a soft-disable
+    (PATCH ``is_active=False``) option as the first-line action.
+
+    Self-deletion is blocked. So is deleting the last remaining admin
+    on the instance, otherwise a tired admin can lock everyone out.
+    """
     queryset = User.objects.all()
     serializer_class = AdminUserSerializer
     permission_classes = [permissions.IsAuthenticated, IsBankAdmin]
     lookup_field = 'pk'
+
+    def perform_destroy(self, instance):
+        # Refuse to nuke the calling admin
+        if instance.id == self.request.user.id:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError(
+                {'detail': 'You cannot delete your own account.'},
+            )
+        # Refuse to remove the last admin — keeps the instance usable
+        if instance.role == 'admin':
+            remaining = User.objects.filter(role='admin').exclude(pk=instance.pk).count()
+            if remaining == 0:
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError(
+                    {'detail': 'Cannot delete the last remaining admin.'},
+                )
+        super().perform_destroy(instance)
 
 
 # ──────────────────────────────────────────────

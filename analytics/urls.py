@@ -20,4 +20,13 @@ urlpatterns = [
 
     # Wellness summary
     path('wellness/', views.FinancialWellnessView.as_view(), name='wellness'),
+
+    # Smart insights — forecast, anomalies, budget recommendations
+    path('insights/', views.SmartInsightsView.as_view(), name='insights'),
+
+    # Subscription detector
+    path('subscriptions/', views.SubscriptionsView.as_view(), name='subscriptions'),
+
+    # Spending comparison (this period vs last)
+    path('comparison/', views.SpendingComparisonView.as_view(), name='comparison'),
 ]
